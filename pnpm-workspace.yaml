@@ -1,0 +1,3 @@
+# vitest needs the esbuild binary that this build script installs.
+allowBuilds:
+  esbuild: true

@@ -1,0 +1,30 @@
+{
+  "name": "@ceoloide/ergogen-autorouter",
+  "version": "0.0.1",
+  "description": "Clean-room MIT TypeScript Specctra DSN to SES PCB autorouter for Ergogen UI",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
