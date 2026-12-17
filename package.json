@@ -17,8 +17,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && node scripts/check-dist.mjs",
+    "typecheck": "tsc -p tsconfig.core.json && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
   },
