@@ -1,0 +1,32 @@
+(pcb detour.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  30000 0  30000 -30000  0 -30000  0 0))
+    (keepout "" (polygon signal 0  14500 -1000  15500 -1000  15500 -27000  14500 -27000  14500 -1000))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Smd a1 13000 -10000)
+      (pin Smd a2 17000 -10000)
+      (pin Smd b1 12000 -15000)
+      (pin Smd b2 18000 -15000)
+    )
+    (padstack Smd (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+  )
+  (wiring
+  )
+)

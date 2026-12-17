@@ -1,0 +1,44 @@
+(pcb tree.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  20000 0  20000 -16000  0 -16000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Quad
+      (place U1 5000 -4000 front 0)
+      (place U2 14000 -4000 front 15)
+      (place U3 5000 -12000 back 0)
+      (place U4 14000 -12000 back 285)
+    )
+  )
+  (library
+    (image Quad
+      (pin Smd 1 -1500 1000)
+      (pin Smd 2 1500 1000)
+      (pin Smd 3 -1500 -1000)
+      (pin (rotate 30) Oval 4 1500 -1000)
+    )
+    (padstack Smd (shape (rect F.Cu -500 -300 500 300)) (attach off))
+    (padstack Oval (shape (path F.Cu 600 -300 0 300 0)) (shape (path B.Cu 600 -300 0 300 0)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+    (padstack Wide (shape (circle F.Cu 900)) (shape (circle B.Cu 900)) (attach off))
+  )
+  (network
+    (net GND (pins U1-1 U2-1 U3-1 U4-1))
+    (net VCC (pins U1-2 U2-2 U3-2))
+    (net SDA (pins U1-3 U2-3 U4-3))
+    (net SCL (pins U1-4 U4-4))
+    (net KEY (pins U2-4 U3-4))
+    (net NC (pins U3-3))
+    (class Signal SDA SCL KEY NC (circuit (use_via Via)) (rule (width 200) (clearance 200)))
+    (class Power GND VCC (circuit (use_via Wide)) (rule (width 400) (clearance 250)))
+  )
+  (wiring
+  )
+)
