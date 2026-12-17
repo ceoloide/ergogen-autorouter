@@ -1,0 +1,38 @@
+(pcb three-layers.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer Inner (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  12000 0  12000 -8000  0 -8000  0 0))
+    (plane GND (polygon Inner 0  4000 -1000  11000 -1000  11000 -7000  7000 -7000  4000 -4000  4000 -1000)
+      (window (polygon Inner 0  8000 -2000  10000 -2000  10000 -4000  8000 -4000  8000 -2000)))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Through inside 6000 -2000)
+      (pin Through touching 3500 -2500)
+      (pin Through beside 1500 -5500)
+      (pin Front surface 9500 -5500)
+      (pin Through inWindow 9000 -3000)
+      (pin Through a1 7000 -5500)
+      (pin Through a2 1500 -1500)
+    )
+    (padstack Front (shape (circle F.Cu 1000)) (attach off))
+    (padstack Through (shape (circle F.Cu 1000)) (shape (circle Inner 1000)) (shape (circle B.Cu 1000)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle Inner 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net GND (pins J1-inside J1-touching J1-beside J1-surface J1-inWindow))
+    (net A (pins J1-a1 J1-a2))
+  )
+  (wiring
+  )
+)

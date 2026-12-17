@@ -24,13 +24,19 @@ interface Part {
 /** The room around the gap between two parts in the windows to search first, in nodes. */
 const WINDOW_MARGINS: readonly number[] = [20, 80];
 
-/** Every way to end a wire in each item of fixed copper, by its kind and index. */
+/**
+ * Every way to end a wire in each item of fixed copper, by its kind and index. A plane has only the ends of entry
+ * segments, because no search leads to a plane yet, and its on-net nodes can be millions.
+ */
 export type FixedEndpoints = Readonly<Record<OnNetNode['item']['kind'], readonly (readonly Endpoint[])[]>>;
 
 export function fixedEndpoints({ board, lattice, access }: RouterContext): FixedEndpoints {
   const noneOf = (items: readonly unknown[]): Endpoint[][] => items.map(() => []);
   const endpoints = { pad: noneOf(board.pads), 'input-wire': noneOf(board.wiring.wires), 'input-via': noneOf(board.wiring.vias), plane: noneOf(board.planes) };
-  for (const { item, layerSlot, column } of access.onNet) endpoints[item.kind][item.index]?.push({ kind: 'node', layerSlot, column });
+  for (const { item, layerSlot, column } of access.onNet) {
+    if (item.kind === 'plane') break; // They come last.
+    endpoints[item.kind][item.index]?.push({ kind: 'node', layerSlot, column });
+  }
   for (const { id, pad, net, layer, column, end, endsIn } of access.entries) {
     endpoints.pad[pad]?.push({ kind: 'entry', entry: id });
     if (endsIn === 'node') continue;

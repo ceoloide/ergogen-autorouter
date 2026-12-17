@@ -23,7 +23,7 @@ export interface AccessResult {
   readonly noneAtK4: readonly string[];
   /** The terminals of each kind. */
   readonly counts: Partial<Record<AccessKind, number>>;
-  /** The terminals where no full-width wire can end at the pad centre, in pad order. */
+  /** The terminals outside the planes of their net where no full-width wire can end at the pad centre, in pad order. */
   readonly restricted: readonly Terminal[];
 }
 
@@ -50,7 +50,7 @@ export function run({ dsnPath, args }: BoardJob): AccessResult {
     return {
       counts,
       restricted: terminals.flatMap(({ pad, kind }): Terminal[] =>
-        kind === 'full-width-center' ? [] : [{ pad: `${board.pads[pad]?.ref}-${board.pads[pad]?.pin}`, kind, width: widths.get(pad) ?? null }],
+        kind === 'full-width-center' || kind === 'in-plane' ? [] : [{ pad: `${board.pads[pad]?.ref}-${board.pads[pad]?.pin}`, kind, width: widths.get(pad) ?? null }],
       ),
     };
   };

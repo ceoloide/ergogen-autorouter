@@ -1,0 +1,35 @@
+(pcb necked-to-plane.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  12000 0  12000 -9000  0 -9000  0 0))
+    (plane GND (polygon F.Cu 0  1000 -3000  11000 -3000  11000 -8500  1000 -8500  1000 -3000))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Finger b1 5350.3 -2000)
+      (pin Finger g1 6000.3 -2000)
+      (pin Finger b2 6650.3 -2000)
+      (pin Front g2 6000 -6500)
+    )
+    (padstack Finger (shape (rect F.Cu -150 -750 150 750)) (attach off))
+    (padstack Front (shape (circle F.Cu 1000)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net GND (pins J1-g1 J1-g2))
+    (net B (pins J1-b1 J1-b2))
+    (class Wide GND (circuit (use_via Via)) (rule (width 3000) (clearance 200)))
+    (class Default B (circuit (use_via Via)) (rule (width 200) (clearance 200)))
+  )
+  (wiring
+  )
+)
