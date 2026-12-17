@@ -18,8 +18,8 @@ function importSpecifiers(file) {
         ts.isImportDeclaration(parent) ||
         ts.isExportDeclaration(parent) ||
         ts.isExternalModuleReference(parent) ||
-        (ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent)) ||
-        (ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword)
+        (ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent) && parent.parent.argument === parent) ||
+        (ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword && parent.arguments[0] === node)
       ) {
         specifiers.push(node.text);
       }

@@ -47,8 +47,8 @@ function isImportSpecifier(node: ts.StringLiteralLike): boolean {
     ts.isImportDeclaration(parent) ||
     ts.isExportDeclaration(parent) ||
     ts.isExternalModuleReference(parent) ||
-    (ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent)) ||
-    (ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword)
+    (ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent) && parent.parent.argument === parent) ||
+    (ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword && parent.arguments[0] === node)
   );
 }
 
@@ -92,7 +92,10 @@ function scanSource(path: string, text: string): string[] {
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteralLike(node) && isImportSpecifier(node)) {
       found.push(importViolation(path, node.text));
-    } else if (ts.isIdentifier(node) || (ts.isStringLiteralLike(node) && ts.isElementAccessExpression(node.parent))) {
+    } else if (
+      ts.isIdentifier(node) ||
+      (ts.isStringLiteralLike(node) && ts.isElementAccessExpression(node.parent) && node.parent.argumentExpression === node)
+    ) {
       found.push(nameViolation(path, node));
     }
     ts.forEachChild(node, visit);
@@ -109,6 +112,14 @@ describe('purity scanner', () => {
       export const label = 'Date, performance, Math.sin';
       export const r = Math.round(Math.sqrt(dist(1, 2))) + Math['abs'](-1);
     `;
+    expect(scanSource('src/geom/a.ts', text)).toEqual([]);
+  });
+
+  it.each([
+    "export type P = import('./distance.js').Tagged<'point'>;",
+    "export const p = import('./distance.js', 'point');",
+    "export const d = 'Date'[0];",
+  ])('ignores a string that is neither a module specifier nor a member name: %s', (text) => {
     expect(scanSource('src/geom/a.ts', text)).toEqual([]);
   });
 

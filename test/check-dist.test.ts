@@ -48,6 +48,13 @@ describe('check-dist', () => {
     expect(check()).toEqual({ status: 0, violations: [] });
   });
 
+  it.each([
+    ['type argument of an import type', 'dist/index.d.ts', "export declare const p: import('./geom/a.js').Tagged<'point'>;\n"],
+    ['second argument of a dynamic import', 'dist/index.js', "export const p = import('./geom/a.js', 'point');\n"],
+  ])('accepts a string that is not a module specifier: %s', (_form, file, text) => {
+    expect(check({ [file]: text })).toEqual({ status: 0, violations: [] });
+  });
+
   it('checks ./dist when no directory is given', () => {
     expect(check({}, [])).toEqual({ status: 0, violations: [] });
     expect(check({ 'dist/geom/a.js': "import 'fs';\n" }, []).status).toBe(1);
