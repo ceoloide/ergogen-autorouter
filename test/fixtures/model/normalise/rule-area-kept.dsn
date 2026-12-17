@@ -1,0 +1,36 @@
+(pcb rule-area-kept.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (keepout "" (polygon F.Cu 0  1001 0  2000 0  2000 -2000  1001 -2000  1001 0))
+    (keepout "" (polygon B.Cu 0  0 0  6000 0  6000 -2000  0 -2000  0 0))
+    (keepout "" (polygon F.Cu 0  8000 0  14000 0  14000 -2000  8000 -2000  8000 0))
+    (keepout "" (polygon F.Cu 0  3000 0  7000 0  7000 -2000  3000 -2000  3000 0)
+      (window (polygon F.Cu 0  4000 -500  6000 -500  6000 -1500  4000 -1500  4000 -500)))
+    (via_keepout "" (polygon F.Cu 0  20000 0  21000 0  21000 -1000  20000 -1000  20000 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front a1 1000 -1000)
+      (pin Front a2 5000 -1000)
+      (pin Front single 9000 -1000)
+      (pin Front netless 13000 -1000)
+    )
+    (padstack Front (shape (circle F.Cu 1000)) (attach off))
+    (padstack Back (shape (circle B.Cu 1000)) (attach off))
+    (padstack Through (shape (circle F.Cu 1000)) (shape (circle B.Cu 1000)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net S (pins J1-single))
+  )
+)

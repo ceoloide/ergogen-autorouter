@@ -1,0 +1,28 @@
+(pcb outline-released.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  10000 0  10000 -5000  0 -5000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front inside 1000 -1000)
+      (pin Front outside 12000 -1000)
+    )
+    (padstack Front (shape (circle F.Cu 1000)) (attach off))
+    (padstack Back (shape (circle B.Cu 1000)) (attach off))
+    (padstack Through (shape (circle F.Cu 1000)) (shape (circle B.Cu 1000)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-inside J1-outside))
+  )
+)

@@ -1,0 +1,154 @@
+import type { Diagnostic } from '../dsn/diagnostics.js';
+import { contains, intersects } from '../geom/distance.js';
+import { type BBox, type Shape, bbox, capsule, circle } from '../geom/shapes.js';
+import { EPS } from '../geom/units.js';
+import type { Board, Cutout, Hole, LayerId, NetId, Pad } from './board.js';
+
+type Warn = (code: string, path: string, message: string) => void;
+
+/**
+ * Resolves the contradictions of an input that the routed board must tolerate, each with one warning, so that
+ * router and verifier read the same answer from the board. The steps build on each other, so their order
+ * matters. A normalised board comes back unchanged and without a diagnostic.
+ */
+export function normaliseBoard(raw: Board): { board: Board; diagnostics: Diagnostic[] } {
+  const diagnostics: Diagnostic[] = [];
+  const warn: Warn = (code, path, message) => {
+    diagnostics.push({ severity: 'warning', code, message, path });
+  };
+  let board = adoptNetlessPads(raw, warn);
+  board = exemptOwnOpenings(board, warn);
+  board = releaseRuleAreas(board, warn);
+  board = releaseOutline(board, warn);
+  return { board, diagnostics };
+}
+
+/** A piece of copper on one layer. */
+interface Copper {
+  /** Index into `Board.pads`; null for the input wiring. */
+  readonly pad: number | null;
+  readonly net: NetId | null;
+  readonly layer: LayerId;
+  readonly shape: Shape;
+  readonly box: BBox;
+}
+
+const padCopper = ({ pads }: Board): Copper[] =>
+  pads.flatMap(({ id, net, copper }) => copper.map(({ layer, shape }) => ({ pad: id, net, layer, shape, box: bbox(shape) })));
+
+/** The copper of the input wires and vias. A via is on every layer. */
+function wiringCopper({ wiring, vias, layers }: Board): Copper[] {
+  const copper = (net: NetId | null, layer: LayerId, shape: Shape): Copper => ({ pad: null, net, layer, shape, box: bbox(shape) });
+  return [
+    ...wiring.wires.flatMap(({ net, layer, width, points }) =>
+      points.slice(1).map((to, index) => copper(net, layer, capsule(points[index] ?? to, to, width / 2))),
+    ),
+    ...wiring.vias.flatMap(({ net, at, via }) => layers.map(({ id }) => copper(net, id, circle(at, (vias[via]?.diameter ?? 0) / 2)))),
+  ];
+}
+
+/** The copper that intersects `shape`. The boxes only save time: they reject most of the copper cheaply. */
+function touching(copper: readonly Copper[], shape: Shape): Copper[] {
+  const { minX, minY, maxX, maxY } = bbox(shape);
+  return copper.filter(
+    ({ box, shape: other }) =>
+      box.minX <= maxX + EPS && box.maxX >= minX - EPS && box.minY <= maxY + EPS && box.maxY >= minY - EPS && intersects(shape, other),
+  );
+}
+
+/** The net in the list if there is exactly one, whatever else is net-less. */
+function onlyNet(nets: readonly (NetId | null)[]): NetId | null {
+  const distinct = new Set(nets.filter((net) => net !== null));
+  const [net] = distinct;
+  return distinct.size === 1 && net !== undefined ? net : null;
+}
+
+const nameOf = (board: Board, net: NetId): string => `net "${board.nets[net]?.name}"`;
+
+/**
+ * A net-less pad whose copper meets that of exactly one net joins the net. The copper is that of pads and of
+ * the input wiring. A plane does not count: its polygon also covers the pads that it must keep clear of.
+ */
+function adoptNetlessPads(board: Board, warn: Warn): Board {
+  const netOf = board.pads.map(({ net }) => net);
+  const copper = [...padCopper(board), ...wiringCopper(board)];
+  const netless = board.pads
+    .filter(({ net }) => net === null)
+    .map((pad) => ({
+      pad,
+      touched: pad.copper.flatMap(({ layer, shape }) => touching(copper, shape).filter((other) => other.layer === layer)),
+    }));
+
+  // A pad that has joined a net is copper of that net for the next pad. All pads of a round are judged
+  // before any of them joins, so the order of the pads does not matter.
+  for (;;) {
+    const joining = netless.flatMap(({ pad, touched }) => {
+      if (netOf[pad.id] !== null) return [];
+      const net = onlyNet(touched.map((other) => (other.pad === null ? other.net : (netOf[other.pad] ?? null))));
+      return net === null ? [] : [{ pad, net }];
+    });
+    if (joining.length === 0) break;
+    for (const { pad, net } of joining) {
+      netOf[pad.id] = net;
+      warn('netless-pad-adopted', 'pcb/placement/component/place', `pad "${pad.pin}" of "${pad.ref}" has no net but overlaps copper of ${nameOf(board, net)}: it joins that net`);
+    }
+  }
+
+  return {
+    ...board,
+    pads: board.pads.map((pad) => ({ ...pad, net: netOf[pad.id] ?? null })),
+    nets: board.nets.map((net) => ({
+      ...net,
+      pads: [...net.pads, ...netless.filter(({ pad }) => netOf[pad.id] === net.id).map(({ pad }) => pad.id)],
+    })),
+  };
+}
+
+/** A hole or cutout that meets the pad copper of exactly one net is the drill or slot of those pads. */
+function exemptOwnOpenings(board: Board, warn: Warn): Board {
+  const copper = padCopper(board);
+  const exempt = <T extends Hole | Cutout>(openings: readonly T[], what: string, path: string): T[] =>
+    openings.map((opening, index) => {
+      if (opening.exemptNet !== null) return opening;
+      const net = onlyNet(touching(copper, opening.shape).map((pad) => pad.net));
+      if (net === null) return opening;
+      warn(`${what}-exempt`, path, `${what} ${index} overlaps pads of ${nameOf(board, net)} and of no other net: it does not obstruct that net`);
+      return { ...opening, exemptNet: net };
+    });
+  return {
+    ...board,
+    holes: exempt(board.holes, 'hole', 'pcb/library/image/keepout'),
+    cutouts: exempt(board.cutouts, 'cutout', 'pcb/structure/keepout'),
+  };
+}
+
+/** The pads that a wire may have to reach: those of a net with at least two. */
+function connectedPads({ pads, nets }: Board): Pad[] {
+  return pads.filter(({ net }) => net !== null && (nets[net]?.pads.length ?? 0) >= 2);
+}
+
+/** A rule area over the centre of a connected pad would make the pad unreachable. */
+function releaseRuleAreas(board: Board, warn: Warn): Board {
+  const connected = connectedPads(board);
+  return {
+    ...board,
+    ruleAreas: board.ruleAreas.map((area, index) => {
+      if (!area.enforced) return area;
+      const pad = connected.find(({ center, copper }) => copper.some(({ layer }) => layer === area.layer) && contains(area.shape, center));
+      if (pad === undefined) return area;
+      const path = area.blocks === 'vias' ? 'pcb/structure/via_keepout' : 'pcb/structure/keepout';
+      warn('rule-area-not-enforced', path, `rule area ${index} contains the centre of pad "${pad.pin}" of "${pad.ref}": it is not enforced`);
+      return { ...area, enforced: false };
+    }),
+  };
+}
+
+/** An outline with a connected pad outside it, or on its edge, is not the limit of the routing. */
+function releaseOutline(board: Board, warn: Warn): Board {
+  const { outline } = board;
+  if (outline === null || !outline.enforced) return board;
+  const pad = connectedPads(board).find(({ center }) => contains(outline.shape, center));
+  if (pad === undefined) return board;
+  warn('outline-not-enforced', 'pcb/structure/boundary', `the centre of pad "${pad.pin}" of "${pad.ref}" is not inside the outline: the outline is not enforced`);
+  return { ...board, outline: { ...outline, enforced: false } };
+}
