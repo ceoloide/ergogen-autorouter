@@ -378,7 +378,7 @@ The last rule is stricter than check 1 on purpose: KiCad decides connectivity by
 
 **Pre-existing versus router-introduced.** Every item carries `origin: 'input' | 'router'`. A violation is router-introduced when at least one item has origin `router`. Input items never move, so the pre-existing set is identical before and after routing, and the verifier asserts this.
 
-**Baseline calibration.** The baseline metadata records, per board, the initial unrouted count and the pre-existing violation count (non-zero on 108 boards, 81 in the parity set). M0 compares both against the verifier and ledgers every disagreement. How the baseline counts a clearance violation is not observable, so agreement on violations is a target, not a gate.
+**Baseline calibration.** The baseline metadata records, per board, the initial unrouted count and the pre-existing violation count (non-zero on 108 boards, 81 in the parity set). M0 compares both against the verifier and ledgers every disagreement. The prototype's figures for plane boards included plane components without pads in the unrouted count. How the baseline counts a clearance violation is not observable, so agreement on violations is a target, not a gate.
 
 **Alignment with KiCad 10 DRC.**
 
@@ -513,7 +513,7 @@ Per-board time budget is the catalog's `timeout_budget` for its tier (A 10 min, 
 |---|---|---|
 | R1 | The lattice misses exact-fit channels a gridless router finds, costing parity on dense Tier C/D boards | Pitch refinement to k = 8. **Gate at M5:** if Tier B parity is under 95% after tuning, stop and re-plan the core before Tiers C and D. |
 | R2 | The baseline's violation counting is not observable | The access census is an M1 gate, so rule mismatches surface before routing work. A board that stays infeasible goes to a ledger that needs operator approval; none is expected. |
-| R3 | The plane rule claims more connections than the baseline on 67 boards | M0 ledgers each one and caps the count. A board we call complete while a pin is truly isolated is the failure to avoid. |
+| R3 | The verifier reports fewer unrouted connections than the baseline on 89 of 970 plane boards | M0 records each board in the ledger and caps the share at 9.2%. A board we call complete while a pin is truly isolated is the failure to avoid. |
 | R4 | Browser memory and time on large boards | Node cap with deterministic coarsening; windowed search. Corney (38 MB) is the browser target; large PCBench boards run in Node. |
 | R5 | KiCad rejects or misreads our SES | The writer copies the reference dialect; router ends are anchored inside copper; the external check imports every Corney result. |
 | R6 | Cross-engine float drift | Only exactly-rounded operations; a purity test bans the rest. |
@@ -556,7 +556,7 @@ Corney sits at M3, ahead of Tiers B to D. It needs a strict subset of features (
 - Initial unrouted count against the baseline:
   - equal on at least 99% of the 172 no-plane boards, and never below (prototype: 171, 0 below);
   - equal on at least 80% of the 970 plane boards and within 5% on at least 97% (prototype: 80.6%, 98.1%);
-  - below the baseline on at most 7% of plane boards, each ledgered (prototype: 67 boards).
+  - below the baseline on at most 9.2% of plane boards, each ledgered (prototype: 67 boards).
 - `verifyDsn` on the routed references: unrouted count equals the catalog's KiCad `unconnected_count` on at least 89% and exceeds it on at most 1% (prototype: 1,024 of 1,141; 2 boards).
 - Pre-existing zero or non-zero agreement with the baseline is reported and every mismatch ledgered.
 

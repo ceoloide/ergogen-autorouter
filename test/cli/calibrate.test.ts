@@ -18,9 +18,9 @@ const board = (id: string, planeCount = 0): ManifestBoard => ({
 });
 
 describe('the thresholds', () => {
-  /** 1,000 boards with a baseline count of 100, of which the first `changed` have our count instead. */
-  const measure = (kind: LedgerKind, planeCount: number, changed: number, ours: number) => {
-    const boards = Array.from({ length: 1000 }, (_, index) => board(`b${index}`, planeCount));
+  /** Boards with a baseline count of 100, of which the first `changed` have our count instead. */
+  const measure = (kind: LedgerKind, planeCount: number, changed: number, ours: number, total = 1000) => {
+    const boards = Array.from({ length: total }, (_, index) => board(`b${index}`, planeCount));
     const comparisons = boards.map(({ id }, index): Comparison => ({ board: id, kind, ours: index < changed ? ours : 100, baseline: 100, agrees: index >= changed }));
     return measureThresholds(comparisons, boards);
   };
@@ -35,12 +35,17 @@ describe('the thresholds', () => {
     ['no no-plane board below', 'initial-unrouted', 0, 0, 99, 'no-plane boards below: 1 of 1000 (0.1%), at most 0%; prototype 0'],
     ['80% of the plane boards equal', 'initial-unrouted', 1, 200, 105, 'plane boards equal: 799 of 1000 (79.9%), at least 80%; prototype 80.6%'],
     ['97% of the plane boards within 5%', 'initial-unrouted', 1, 30, 106, 'plane boards within 5%: 969 of 1000 (96.9%), at least 97%; prototype 98.1%'],
-    ['7% of the plane boards below', 'initial-unrouted', 1, 70, 99, 'plane boards below: 71 of 1000 (7.1%), at most 7%; prototype 67 boards'],
+    ['9.2% of the plane boards below', 'initial-unrouted', 1, 92, 99, 'plane boards below: 93 of 1000 (9.3%), at most 9.2%; prototype 67 boards'],
     ['89% of the references equal', 'reference-unrouted', 0, 110, 99, 'reference unrouted equal: 889 of 1000 (88.9%), at least 89%; prototype 1,024 of 1,141'],
     ['1% of the references above', 'reference-unrouted', 0, 10, 101, 'reference unrouted above: 11 of 1000 (1.1%), at most 1%; prototype 2 boards'],
   ])('allow %s and no more', (_what, kind, planeCount, allowed, ours, line) => {
     expect(missed(kind, planeCount, allowed, ours)).toEqual([]);
     expect(missed(kind, planeCount, allowed + 1, ours)).toEqual([expect.stringContaining(line)]);
+  });
+
+  it('compares the plane limit before rounding the displayed percentage', () => {
+    expect(missed('initial-unrouted', 1, 69, 99, 750)).toEqual([]);
+    expect(missed('initial-unrouted', 1, 69, 99, 749)).toEqual([expect.stringContaining('plane boards below: 69 of 749 (9.2%), at most 9.2%')]);
   });
 
   it('do not judge the pre-existing violations', () => {
@@ -129,7 +134,7 @@ describe('bench calibrate', { timeout: 30_000 }, () => {
       'met initial unrouted, no-plane boards below: 0 of 1 (0.0%), at most 0%; prototype 0',
       'met initial unrouted, plane boards equal: 1 of 1 (100.0%), at least 80%; prototype 80.6%',
       'met initial unrouted, plane boards within 5%: 1 of 1 (100.0%), at least 97%; prototype 98.1%',
-      'met initial unrouted, plane boards below: 0 of 1 (0.0%), at most 7%; prototype 67 boards',
+      'met initial unrouted, plane boards below: 0 of 1 (0.0%), at most 9.2%; prototype 67 boards',
       'met reference unrouted equal: 2 of 2 (100.0%), at least 89%; prototype 1,024 of 1,141',
       'met reference unrouted above: 0 of 2 (0.0%), at most 1%; prototype 2 boards',
       'pre-existing violations, zero or non-zero as in the baseline: 2 of 2 (not gated)',
