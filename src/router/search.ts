@@ -31,11 +31,19 @@ const ORTHOGONAL = 10;
 /** The base cost of a step at 45°. */
 const DIAGONAL = 14;
 
+/** The base cost of a via. */
+export const VIA_COST = 20 * ORTHOGONAL;
+
 /** Keeps the clearance to every routed net. */
 export const HARD_BLOCK: CostModel = {
-  via: 20 * ORTHOGONAL,
+  via: VIA_COST,
   step: (base, occupancy) => (occupancy > 0 ? Infinity : base),
 };
+
+export interface SearchResult {
+  readonly connection: RoutedConnection | null;
+  readonly expansions: number;
+}
 
 export interface SearchRequest {
   readonly net: NetId;
@@ -47,6 +55,13 @@ export interface SearchRequest {
   readonly maxExpansions: number;
 }
 
+/** A few milliseconds of work. */
+const EXPANSIONS_PER_STEP = 2 ** 14;
+
+// How a node was reached: 0 as a source, 1 to 8 by a move, and from 9 by a via from layer slot 0, 1 and so on.
+const FROM_SOURCE = 0;
+const FROM_MOVE = 1;
+
 /** The 8 in-plane moves. The order is part of the result: it decides between paths of the same cost. */
 const MOVES = [
   { dx: 1, dy: 0, base: ORTHOGONAL },
@@ -57,11 +72,8 @@ const MOVES = [
   { dx: 1, dy: -1, base: DIAGONAL },
   { dx: -1, dy: 1, base: DIAGONAL },
   { dx: -1, dy: -1, base: DIAGONAL },
-] as const;
+].map((move, index) => ({ ...move, from: FROM_MOVE + index }));
 
-// How a node was reached: 0 as a source, 1 to 8 by a move, and from 9 by a via from layer slot 0, 1 and so on.
-const FROM_SOURCE = 0;
-const FROM_MOVE = 1;
 const FROM_VIA = FROM_MOVE + MOVES.length;
 
 /** The cost of a node that has not been reached. No step can lead to a node at this cost or a higher one. */
@@ -91,8 +103,18 @@ interface Goal {
  * Throws `RangeError` for a net without a wire profile, and for an endpoint that does not exist or is an entry
  * segment of another net.
  */
-export function findPath(context: RouterContext, request: SearchRequest, cost: CostModel): { connection: RoutedConnection | null; expansions: number } {
+export function findPath(context: RouterContext, request: SearchRequest, cost: CostModel): SearchResult {
+  const search = searchPath(context, request, cost);
+  for (;;) {
+    const { done, value } = search.next();
+    if (done) return value;
+  }
+}
+
+/** Does what `findPath` does, and yields after every `EXPANSIONS_PER_STEP` nodes, so that other tasks can run meanwhile. */
+export function* searchPath(context: RouterContext, request: SearchRequest, cost: CostModel): Generator<void, SearchResult> {
   const { profiles, lattice, maps, occupancy } = context;
+  const { history } = occupancy;
   const { net, maxExpansions } = request;
   const wireProfile = profiles.wireOf(net);
   const viaProfile = profiles.viaOf(net);
@@ -113,13 +135,21 @@ export function findPath(context: RouterContext, request: SearchRequest, cost: C
   const yOf = (node: number): number => Math.floor((node % layerSize) / width);
   const stepAt = (node: number): PathStep => ({ layerSlot: Math.floor(node / layerSize), column: columnAt(xOf(node), yOf(node)) });
 
-  // The history is 0 in every cost, because none is kept yet.
   const wireCost = (base: number, layerSlot: number, column: number): number =>
-    wireLegal(maps, net, wireProfile, layerSlot, column) ? cost.step(base, occupancy.wire(wireProfile, layerSlot, column), 0) : Infinity;
-  /** The cost of a via that a wire leaves on the layer. The same nets may be too close to both, so they are not added up. */
+    wireLegal(maps, net, wireProfile, layerSlot, column)
+      ? cost.step(base, occupancy.wire(wireProfile, layerSlot, column), history.wire(wireProfile, layerSlot, column))
+      : Infinity;
+  /**
+   * The cost of a via that a wire leaves on the layer. The same nets may be too close to both, or have been, so
+   * neither they nor the histories are added up.
+   */
   const viaCost = (layerSlot: number, column: number): number =>
     viaLegal(maps, net, viaProfile, column) && wireLegal(maps, net, wireProfile, layerSlot, column)
-      ? cost.step(cost.via, Math.max(occupancy.via(viaProfile, column), occupancy.wire(wireProfile, layerSlot, column)), 0)
+      ? cost.step(
+          cost.via,
+          Math.max(occupancy.via(viaProfile, column), occupancy.wire(wireProfile, layerSlot, column)),
+          Math.max(history.via(viaProfile, column), history.wire(wireProfile, layerSlot, column)),
+        )
       : Infinity;
 
   const terminalsAt = (endpoints: readonly Endpoint[]): Map<number, Terminal> => {
@@ -150,7 +180,7 @@ export function findPath(context: RouterContext, request: SearchRequest, cost: C
     if (nodeCost >= (costs[node] ?? 0)) return;
     costs[node] = nodeCost;
     cameFrom[node] = from;
-    open.push({ total: nodeCost + estimate(x, y, layerSlot), cost: nodeCost, node });
+    open.push(nodeCost + estimate(x, y, layerSlot), nodeCost, node);
   };
 
   /** Each is cheaper than the one before. */
@@ -160,7 +190,7 @@ export function findPath(context: RouterContext, request: SearchRequest, cost: C
   const reachGoal = (goal: Goal): void => {
     if (goal.cost >= (goals.at(-1)?.cost ?? Infinity)) return;
     goals.push(goal);
-    open.push({ total: goal.cost, cost: goal.cost, node: goalNode });
+    open.push(goal.cost, goal.cost, goalNode);
   };
 
   for (const [node, source] of sources) {
@@ -171,30 +201,40 @@ export function findPath(context: RouterContext, request: SearchRequest, cost: C
   }
 
   let expansions = 0;
-  for (let next = open.pop(); next !== undefined; next = open.pop()) {
-    const { node, cost: nodeCost } = next;
-    if (node === goalNode) break;
-    if (nodeCost > (costs[node] ?? 0)) continue; // It was reached at a lower cost since.
-    if (expansions >= maxExpansions) return { connection: null, expansions };
-    expansions += 1;
+  /** Expands the next nodes. `done` if the last goal is the cheapest, or if no goal can be reached. */
+  const expand = (): 'go on' | 'give up' | 'done' => {
+    const pause = expansions + EXPANSIONS_PER_STEP;
+    while (expansions < pause) {
+      const next = open.pop();
+      if (next === undefined || next.node === goalNode) return 'done';
+      const { node, cost: nodeCost } = next;
+      if (nodeCost > (costs[node] ?? 0)) continue; // It was reached at a lower cost since.
+      if (expansions >= maxExpansions) return 'give up';
+      expansions += 1;
 
-    const target = targets.get(node);
-    if (target !== undefined) reachGoal({ cost: nodeCost + target.cost, node, isMeeting: false });
-    const layerSlot = Math.floor(node / layerSize);
-    const [x, y] = [xOf(node), yOf(node)];
-    MOVES.forEach(({ dx, dy, base }, move) => {
-      const [toX, toY] = [x + dx, y + dy];
-      if (toX < 0 || toX >= width || toY < 0 || toY >= height) return;
-      const to = node + dy * width + dx;
-      if (nodeCost + base >= (costs[to] ?? 0)) return; // Saves the lookups. The cost of a step is not below its base.
-      reach(to, toX, toY, layerSlot, nodeCost + wireCost(base, layerSlot, columnAt(toX, toY)), FROM_MOVE + move);
-    });
-    for (let toSlot = 0; toSlot < slotCount; toSlot++) {
-      if (toSlot === layerSlot) continue;
-      const to = node + (toSlot - layerSlot) * layerSize;
-      if (nodeCost + cost.via >= (costs[to] ?? 0)) continue;
-      reach(to, x, y, toSlot, nodeCost + viaCost(toSlot, columnAt(x, y)), FROM_VIA + layerSlot);
+      const target = targets.get(node);
+      if (target !== undefined) reachGoal({ cost: nodeCost + target.cost, node, isMeeting: false });
+      const layerSlot = Math.floor(node / layerSize);
+      const [x, y] = [xOf(node), yOf(node)];
+      for (const { dx, dy, base, from } of MOVES) {
+        const [toX, toY] = [x + dx, y + dy];
+        if (toX < 0 || toX >= width || toY < 0 || toY >= height) continue;
+        const to = node + dy * width + dx;
+        if (nodeCost + base >= (costs[to] ?? 0)) continue; // Saves the lookups. The cost of a step is not below its base.
+        reach(to, toX, toY, layerSlot, nodeCost + wireCost(base, layerSlot, columnAt(toX, toY)), from);
+      }
+      for (let toSlot = 0; toSlot < slotCount; toSlot++) {
+        if (toSlot === layerSlot) continue;
+        const to = node + (toSlot - layerSlot) * layerSize;
+        if (nodeCost + cost.via >= (costs[to] ?? 0)) continue;
+        reach(to, x, y, toSlot, nodeCost + viaCost(toSlot, columnAt(x, y)), FROM_VIA + layerSlot);
+      }
     }
+    return 'go on';
+  };
+  for (let state = expand(); state !== 'done'; state = expand()) {
+    if (state === 'give up') return { connection: null, expansions };
+    yield;
   }
   const goal = goals.at(-1);
   if (goal === undefined) return { connection: null, expansions };
@@ -225,7 +265,7 @@ function locate(endpoint: Endpoint, { lattice, access, occupancy }: RouterContex
   return {
     layerSlot: lattice.layers.indexOf(segment.layer),
     column: segment.column,
-    cost: cost.step(entryBase(segment, lattice), occupancy.entry(entry), 0),
+    cost: cost.step(entryBase(segment, lattice), occupancy.entry(entry), occupancy.history.entry(entry)),
     entry,
   };
 }
@@ -265,53 +305,67 @@ function estimator(
 }
 
 interface OpenNode {
-  /** The cost of the node and the estimate from there. */
-  readonly total: number;
   readonly cost: number;
   readonly node: number;
 }
 
-/** A total order on the entries of the open set: no two have the same cost and node. Deeper nodes go first. */
-const isBefore = (a: OpenNode, b: OpenNode): boolean =>
-  a.total !== b.total ? a.total < b.total : a.cost !== b.cost ? a.cost > b.cost : a.node < b.node;
-
-/** A binary heap. */
+/**
+ * A binary heap of nodes, by total: the cost and the estimate from there. Nodes of the same total are in the order
+ * of their cost, the deepest first, and then of their number. So the order is total: no two entries have the same
+ * cost and node.
+ */
 class OpenSet {
-  private readonly heap: OpenNode[] = [];
+  // Arrays of numbers instead of one of objects, because most of the time of a search goes into the heap.
+  private readonly totals: number[] = [];
+  private readonly costs: number[] = [];
+  private readonly nodes: number[] = [];
 
-  push(item: OpenNode): void {
-    const { heap } = this;
-    let index = heap.length;
+  push(total: number, cost: number, node: number): void {
+    let index = this.totals.length;
     while (index > 0) {
-      const parentIndex = (index - 1) >> 1;
-      const parent = heap[parentIndex];
-      if (parent === undefined || !isBefore(item, parent)) break;
-      heap[index] = parent;
-      index = parentIndex;
+      const parent = (index - 1) >> 1;
+      if (!this.isAfter(parent, total, cost, node)) break;
+      this.move(parent, index);
+      index = parent;
     }
-    heap[index] = item;
+    this.put(index, total, cost, node);
   }
 
   /** Removes the first entry. */
   pop(): OpenNode | undefined {
-    const { heap } = this;
-    const first = heap[0];
-    const last = heap.pop();
-    if (last === undefined || heap.length === 0) return first;
+    const { totals, costs, nodes } = this;
+    const first = { cost: costs[0] ?? 0, node: nodes[0] ?? 0 };
+    const [total, cost, node] = [totals.pop(), costs.pop(), nodes.pop()];
+    if (total === undefined || cost === undefined || node === undefined) return undefined;
+    const { length } = totals;
+    if (length === 0) return first;
     let index = 0;
     for (;;) {
-      let childIndex = 2 * index + 1;
-      let child = heap[childIndex];
-      const right = heap[childIndex + 1];
-      if (child !== undefined && right !== undefined && isBefore(right, child)) {
-        childIndex += 1;
-        child = right;
-      }
-      if (child === undefined || !isBefore(child, last)) break;
-      heap[index] = child;
-      index = childIndex;
+      let child = 2 * index + 1;
+      if (child + 1 < length && this.isAfter(child, totals[child + 1] ?? 0, costs[child + 1] ?? 0, nodes[child + 1] ?? 0)) child += 1;
+      if (child >= length || this.isAfter(child, total, cost, node)) break;
+      this.move(child, index);
+      index = child;
     }
-    heap[index] = last;
+    this.put(index, total, cost, node);
     return first;
+  }
+
+  /** Whether the entry at the index comes after one with these values. */
+  private isAfter(index: number, total: number, cost: number, node: number): boolean {
+    const ownTotal = this.totals[index] ?? 0;
+    if (ownTotal !== total) return ownTotal > total;
+    const ownCost = this.costs[index] ?? 0;
+    return ownCost !== cost ? ownCost < cost : (this.nodes[index] ?? 0) > node;
+  }
+
+  private move(from: number, to: number): void {
+    this.put(to, this.totals[from] ?? 0, this.costs[from] ?? 0, this.nodes[from] ?? 0);
+  }
+
+  private put(index: number, total: number, cost: number, node: number): void {
+    this.totals[index] = total;
+    this.costs[index] = cost;
+    this.nodes[index] = node;
   }
 }

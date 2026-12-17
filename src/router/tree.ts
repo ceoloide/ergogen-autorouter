@@ -51,11 +51,14 @@ export function padEndpoints({ board, lattice, access }: RouterContext): PadEndp
  * connection has joined to another is one part with it. If there is no path inside the window, the window widens. The
  * last window is the whole lattice, with all other parts as targets. If that fails as well, the part is left out,
  * because nothing that is routed later can bring it in reach: it would be in reach of that already.
+ *
+ * The first `skippedWindows` windows are left out. The last one never is.
  */
 export function* growTree(
   { board, lattice }: RouterContext,
   endpointsOf: PadEndpoints,
   { net, components }: NetConnectivity,
+  skippedWindows = 0,
 ): Generator<TreeSearch, void, RoutedConnection | null> {
   let parts = components
     .map(({ pads }): Part => ({
@@ -72,7 +75,7 @@ export function* growTree(
     const others = parts.filter((part) => part !== source);
     const { targets, gap } = nearestPart(source, others);
     const searches = [
-      ...windowsAround(lattice, gap).map((window) => ({ targets, window })),
+      ...windowsAround(lattice, gap, skippedWindows).map((window) => ({ targets, window })),
       { targets: others.flatMap(({ endpoints }) => endpoints), window: wholeOf(lattice) },
     ];
     let connection: RoutedConnection | null = null;
@@ -122,12 +125,12 @@ function joined(lattice: Lattice, source: Part, others: readonly Part[], { steps
 
 const wholeOf = ({ ix0, iy0, nx, ny }: Lattice): Window => ({ ix0, iy0, ix1: ix0 + nx - 1, iy1: iy0 + ny - 1 });
 
-/** The windows around the points, from the narrowest, without those that hold the whole lattice. */
-function windowsAround(lattice: Lattice, points: readonly Point[]): Window[] {
+/** The windows around the points, from the narrowest that is not skipped, without those that hold the whole lattice. */
+function windowsAround(lattice: Lattice, points: readonly Point[], skipped: number): Window[] {
   const xs = points.map(({ x }) => x / lattice.pitch);
   const ys = points.map(({ y }) => y / lattice.pitch);
   const whole = wholeOf(lattice);
-  return WINDOW_MARGINS.map((margin) => ({
+  return WINDOW_MARGINS.slice(skipped).map((margin) => ({
     ix0: Math.floor(Math.min(...xs)) - margin,
     iy0: Math.floor(Math.min(...ys)) - margin,
     ix1: Math.ceil(Math.max(...xs)) + margin,

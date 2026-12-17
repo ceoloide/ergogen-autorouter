@@ -26,6 +26,18 @@ export interface Occupancy {
   via(viaProfile: number, column: number): number;
   /** The nets too close to an entry segment, without its own net. Throws `RangeError` for a segment that does not exist. */
   entry(entrySegment: number): number;
+  /** What conflicts have added to the price of each place so far. All of it is 0 at first. */
+  readonly history: History;
+}
+
+/** Takes the same arguments as the counters, and throws for the same ones. */
+export interface History {
+  wire(wireProfile: number, layerSlot: number, column: number): number;
+  via(viaProfile: number, column: number): number;
+  entry(entrySegment: number): number;
+  addWire(wireProfile: number, layerSlot: number, column: number, amount: number): void;
+  addVia(viaProfile: number, column: number, amount: number): void;
+  addEntry(entrySegment: number, amount: number): void;
 }
 
 /** A straight piece of the copper of a net. */
@@ -44,10 +56,19 @@ const ENTRY_CELLS = 256;
 export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, maps: StaticMaps, access: Access): Occupancy {
   const { lattice } = maps;
   const { layers, nx, ny, pitch } = lattice;
-  // 16 bits next to the 16 of the owner leave 2 of the 6 bytes per node (ARCHITECTURE section 3.4) for the history.
+  // 16 bits each for the count and the history, next to the 16 of the owner, are the 6 bytes per node of
+  // ARCHITECTURE section 3.4.
   const emptyMap = (): Uint16Array => new Uint16Array(nx * ny);
   const wireMaps = profiles.wire.map(() => layers.map(emptyMap));
   const viaMaps = profiles.via.map(emptyMap);
+  // Many boards are routed without a conflict, so this part is not there before the first one.
+  let historyMaps: { readonly wire: readonly (readonly Uint16Array[])[]; readonly via: readonly Uint16Array[]; readonly entry: Uint16Array } | undefined;
+  const writableHistory = (): NonNullable<typeof historyMaps> =>
+    (historyMaps ??= {
+      wire: profiles.wire.map(() => layers.map(emptyMap)),
+      via: profiles.via.map(emptyMap),
+      entry: new Uint16Array(access.entries.length),
+    });
 
   /** A net of the profile stands for all of them, because the rules depend on the class only. */
   const probeOf = (kind: 'wire' | 'via', profileOf: (net: NetId) => number, profile: number): ClearanceItem => ({
@@ -123,7 +144,23 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
     wire: (wireProfile, layerSlot, column) => countAt(wireMaps[wireProfile]?.[layerSlot], column),
     via: (viaProfile, column) => countAt(viaMaps[viaProfile], column),
     entry: (entrySegment) => countAt(entryCounts, entrySegment),
+    history: {
+      wire: (wireProfile, layerSlot, column) => (historyMaps === undefined ? 0 : countAt(historyMaps.wire[wireProfile]?.[layerSlot], column)),
+      via: (viaProfile, column) => (historyMaps === undefined ? 0 : countAt(historyMaps.via[viaProfile], column)),
+      entry: (entrySegment) => (historyMaps === undefined ? 0 : countAt(historyMaps.entry, entrySegment)),
+      addWire: (wireProfile, layerSlot, column, amount) => raise(writableHistory().wire[wireProfile]?.[layerSlot], column, amount),
+      addVia: (viaProfile, column, amount) => raise(writableHistory().via[viaProfile], column, amount),
+      addEntry: (entrySegment, amount) => raise(writableHistory().entry, entrySegment, amount),
+    },
   };
+}
+
+/** The greatest value of a map. */
+const MOST = 2 ** 16 - 1;
+
+/** Adds to a value of the map, up to `MOST`. */
+function raise(map: Uint16Array | undefined, index: number, amount: number): void {
+  mapAt(map)[index] = Math.min(MOST, countAt(map, index) + amount);
 }
 
 function mapAt(map: Uint16Array | undefined): Uint16Array {
