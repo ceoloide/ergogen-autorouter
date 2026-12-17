@@ -7,6 +7,7 @@ const USAGE = `usage:
   ergogen-autorouter verify <board.dsn> [<board.ses>] [--edge-clearance <µm>] [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
   ergogen-autorouter bench manifest [--check] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench parse --pcbench-dir <dir> --ergogen-bench-dir <dir>
+  ergogen-autorouter bench calibrate [--write-ledger] --pcbench-dir <dir> --baseline <json>
 bench flags:
   --pcbench-dir <dir> (env PCBENCH_DIR)  --ergogen-bench-dir <dir> (env ERGOGEN_BENCH_DIR)
   --baseline <json> (env PCBENCH_BASELINE_JSON)
