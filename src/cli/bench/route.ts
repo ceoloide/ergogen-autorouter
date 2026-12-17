@@ -72,8 +72,10 @@ export const routeCommand: BenchCommand = {
     const repeat = countFlag(args.flags, 'repeat') ?? 1;
     if (repeat < 1) throw new UsageError('--repeat must be at least 1');
     const reportOnly = args.flags['report-only'] === true;
-    const minClean = reportOnly ? 0 : minCleanFlag(args);
+    const neededClean = minCleanFlag(args); // Checked even if it is not used.
+    const minClean = reportOnly ? 0 : neededClean;
     const selected = args.set === undefined ? selectErgogen(args) : selectPcbench(args, args.set);
+    if (selected.length === 0) throw new UsageError('no board is selected, so there is nothing to gate');
 
     const viaWorker = args.flags['via-worker'] === true;
     const runs = repeat + Number(viaWorker);

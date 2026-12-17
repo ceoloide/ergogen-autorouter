@@ -1,4 +1,4 @@
-import { gap, pointSkeletonDistance } from '../geom/distance.js';
+import { gap } from '../geom/distance.js';
 import { buildGridIndex } from '../geom/grid-index.js';
 import type { Point } from '../geom/point.js';
 import { bbox, capsule } from '../geom/shapes.js';
@@ -6,7 +6,7 @@ import { EPS, GUARD, atLeast } from '../geom/units.js';
 import type { Board, LayerId, NetId } from '../model/board.js';
 import type { ClearanceItem, Rules } from '../model/rules.js';
 import type { Access } from './access.js';
-import { type Lattice, firstNode, lastNode, rho } from './lattice.js';
+import { type Span, collectSpans, rho } from './lattice.js';
 import type { Profiles } from './profiles.js';
 import { type RoutedNet, copperOf } from './routed.js';
 import type { StaticMaps } from './static-maps.js';
@@ -172,38 +172,4 @@ function countAt(counts: Uint16Array | undefined, index: number): number {
   const count = mapAt(counts)[index];
   if (count === undefined) throw new RangeError(`the map has no index ${index}`);
   return count;
-}
-
-/** The nodes `from` to `to` of a row, both included. */
-interface Span {
-  readonly from: number;
-  readonly to: number;
-}
-
-/**
- * Adds the nodes nearer than `reach` to the segment ab, by row. The points of a row that are near a convex shape
- * are one interval, so only its ends need a look.
- */
-function collectSpans(rows: Map<number, Span[]>, { pitch, ix0, iy0, nx, ny }: Lattice, a: Point, b: Point, reach: number): void {
-  const { skeleton } = capsule(a, b, 0);
-  const [low, high] = a.y <= b.y ? [a, b] : [b, a];
-  const isLevel = low.y === high.y;
-  const xAt = (y: number): number => low.x + ((y - low.y) * (high.x - low.x)) / (high.y - low.y);
-  const lastRow = Math.min(iy0 + ny - 1, lastNode(high.y + reach, pitch));
-  for (let iy = Math.max(iy0, firstNode(low.y - reach, pitch)); iy <= lastRow; iy++) {
-    const y = iy * pitch;
-    const isNear = (ix: number): boolean => pointSkeletonDistance({ x: ix * pitch, y }, skeleton) < reach;
-    // The point of the segment that is nearest to a near node is within `reach` of it along either axis.
-    // `xAt` has no value for a level segment, which rounding can put just out of reach of the first or the last row.
-    const start = isLevel || y - reach <= low.y ? low.x : xAt(y - reach);
-    const end = isLevel || y + reach >= high.y ? high.x : xAt(y + reach);
-    let from = Math.max(ix0, firstNode(Math.min(start, end) - reach, pitch));
-    let to = Math.min(ix0 + nx - 1, lastNode(Math.max(start, end) + reach, pitch));
-    while (from <= to && !isNear(from)) from += 1;
-    while (from < to && !isNear(to)) to -= 1;
-    if (from > to) continue;
-    const row = rows.get(iy);
-    if (row === undefined) rows.set(iy, [{ from, to }]);
-    else row.push({ from, to });
-  }
 }

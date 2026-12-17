@@ -8,7 +8,7 @@ import { conflictsOf, negotiatedCost, pressureOf, recordConflict } from '../../s
 import { type RouteLimits, type RouteProgress, type RouteSession, createRouteSession } from '../../src/router/route.js';
 import { type RoutedConnection, type RoutedNet, toWiring } from '../../src/router/routed.js';
 import { type Endpoint, type SearchRequest, findPath, searchPath } from '../../src/router/search.js';
-import { growTree, padEndpoints } from '../../src/router/tree.js';
+import { fixedEndpoints, growTree } from '../../src/router/tree.js';
 import { netConnectivity } from '../../src/verify/connectivity.js';
 import { verifyBoard } from '../../src/verify/verify.js';
 import { RANDOM_OPTIONS, STACKS, contextOf, generator, netNamed, randomDsn } from '../fixtures/router/search/boards.js';
@@ -184,7 +184,7 @@ it('a conflict is the only way that copper of two nets can be too close, also on
   for (let round = 0; round < 8; round++) {
     const context = contextOf(randomDsn(STACKS[round % STACKS.length] ?? ['signal'], random), RANDOM_OPTIONS);
     const { board, occupancy } = context;
-    const endpoints = padEndpoints(context);
+    const endpoints = fixedEndpoints(context);
     let nets: RoutedNet[] = [];
     // Every net is routed as if it was alone.
     for (const connectivity of netConnectivity(board, EMPTY_WIRING).filter(({ unrouted }) => unrouted > 0)) {

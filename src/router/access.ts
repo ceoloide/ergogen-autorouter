@@ -2,9 +2,9 @@ import { contains, gap, intersects, pointSkeletonDistance } from '../geom/distan
 import { type Point, cross, dot, sqDist } from '../geom/point.js';
 import { type Shape, type Skeleton, capsule, circle } from '../geom/shapes.js';
 import { EPS, GUARD, roundHalfEven, umToUnits } from '../geom/units.js';
-import type { Board, LayerId, NetId, Pad } from '../model/board.js';
+import type { Board, LayerId, NetId, Pad, Wire } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
-import { type Lattice, firstNode, lastNode, pointOf } from './lattice.js';
+import { type Lattice, type Span, collectSpans, columnOf, firstNode, lastNode } from './lattice.js';
 import type { Profiles } from './profiles.js';
 import { type StaticMaps, itemsOf, wireLegal } from './static-maps.js';
 
@@ -13,7 +13,7 @@ export interface OnNetNode {
   readonly net: NetId;
   readonly layerSlot: number;
   readonly column: number;
-  /** The copper, as an index into the list of the board. A node inside two pads is listed once for each. */
+  /** The copper, as an index into the list of the board. A node inside two items is listed once for each. */
   readonly item: { readonly kind: 'pad' | 'input-wire' | 'input-via' | 'plane'; readonly index: number };
 }
 
@@ -32,7 +32,7 @@ export interface EntrySegment {
   readonly end: Point;
   /** At most the width of the class, and not below the minimum neck width unless it is the width of the class. */
   readonly width: number;
-  /** Whether a full-width wire may go on from `end`, or `end` is only good for being in another pad of the net. */
+  /** Whether a full-width wire may go on from `end`, or `end` is only good for being in other fixed copper of the net. */
   readonly endsIn: 'node' | 'own-copper';
 }
 
@@ -47,7 +47,7 @@ export interface EntrySegment {
 export type AccessKind = 'full-width-center' | 'on-net-node' | 'necked-center' | 'necked-edge' | 'in-plane' | 'necked-to-plane' | 'none';
 
 export interface Access {
-  /** By pad, then layer slot, then column. */
+  /** Those in pads by pad, then layer slot, then column. After them those in input wires, and then in input vias, in the same way. */
   readonly onNet: readonly OnNetNode[];
   /** By pad, then layer slot, then column. */
   readonly entries: readonly EntrySegment[];
@@ -61,7 +61,7 @@ const REACH_PITCHES = 3;
 /** How far an edge anchor is inside the pad. More than the error with which KiCad approximates a curved pad. */
 const EDGE_INSET = umToUnits(10);
 
-/** Finds where the wires of each net may end at its pads (ARCHITECTURE section 3.4, Pad access). */
+/** Finds where the wires of each net may end at its pads and input wiring (ARCHITECTURE section 3.4, Pad access). */
 export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps: StaticMaps): Access {
   const { lattice } = maps;
   const items = itemsOf(board, rules).filter(({ kind }) => kind !== 'via-keepout');
@@ -107,13 +107,11 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
       return inPad(center) && inside.some(({ at }) => widest(center, at) === classWidth) ? 'full-width-center' : 'on-net-node';
     }
 
-    const otherPads = (board.nets[net]?.pads ?? [])
-      .filter((id) => id !== pad.id)
-      .flatMap((id) => copperOn(board.pads[id], layer))
-      .filter((shape) => intersects(circle(center, reach), shape));
+    const otherCopper = fixedCopper(board, net, layer)
+      .filter(({ item, shape }) => !(item.kind === 'pad' && item.index === pad.id) && intersects(circle(center, reach), shape));
     const ends = nodesAround(lattice, center, reach).flatMap(({ column, at }): Pick<EntrySegment, 'column' | 'end' | 'endsIn'>[] => {
       if (isLegal(column)) return [{ column, end: at, endsIn: 'node' }];
-      return otherPads.some((shape) => contains(shape, at)) ? [{ column, end: at, endsIn: 'own-copper' }] : [];
+      return otherCopper.some(({ shape }) => contains(shape, at)) ? [{ column, end: at, endsIn: 'own-copper' }] : [];
     });
     /** Adds the entry segments from the anchors that `anchorFor` gives for each end, and returns their widest width. */
     const addEntries = (anchorKind: EntrySegment['anchorKind'], anchorFor: (end: Point) => Point | null): number => {
@@ -138,8 +136,49 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     if (net === null || profiles.wireOf(net) < 0) return [];
     return [{ pad: id, kind: best(lattice.layers.map((layer, layerSlot) => accessOnLayer(pad, net, layerSlot, layer))) }];
   });
+
+  /** Adds the on-net nodes of an input item on one layer, where its copper is within `radius` of the line through the points. */
+  const accessOnWiring = (item: OnNetNode['item'], net: NetId | null, layer: LayerId, points: readonly Point[], radius: number): void => {
+    const layerSlot = lattice.layers.indexOf(layer);
+    const profile = net === null ? -1 : profiles.wireOf(net);
+    if (net === null || profile < 0 || layerSlot < 0) return;
+    const rows = new Map<number, Span[]>();
+    for (const [a, b] of segmentsOf(points)) collectSpans(rows, lattice, a, b, radius + EPS);
+    const columns = new Set<number>();
+    for (const [iy, spans] of rows) {
+      for (const { from, to } of spans) for (let ix = from; ix <= to; ix++) columns.add(columnOf(lattice, ix, iy));
+    }
+    for (const column of [...columns].sort((a, b) => a - b)) {
+      if (wireLegal(maps, net, profile, layerSlot, column)) onNet.push({ net, layerSlot, column, item });
+    }
+  };
+  const { wires, vias } = board.wiring;
+  wires.forEach(({ net, layer, points, width }, index) => accessOnWiring({ kind: 'input-wire', index }, net, layer, points, width / 2));
+  vias.forEach(({ net, at, via }, index) => {
+    for (const layer of lattice.layers) accessOnWiring({ kind: 'input-via', index }, net, layer, [at, at], viaRadius(board, via));
+  });
   return { onNet, entries, terminals };
 }
+
+/** The pads, input wires and input vias of a net on one layer, piece by piece. */
+export function fixedCopper(board: Board, net: NetId, layer: LayerId): { readonly item: OnNetNode['item']; readonly shape: Shape }[] {
+  const { wires, vias } = board.wiring;
+  return [
+    ...(board.nets[net]?.pads ?? []).flatMap((index) => copperOn(board.pads[index], layer).map((shape) => ({ item: { kind: 'pad', index } as const, shape }))),
+    ...wires.flatMap((wire, index) =>
+      wire.net !== net || wire.layer !== layer
+        ? []
+        : segmentsOf(wire.points).map(([a, b]) => ({ item: { kind: 'input-wire', index } as const, shape: capsule(a, b, wire.width / 2) })),
+    ),
+    ...vias.flatMap(({ net: owner, at, via }, index) =>
+      owner === net ? [{ item: { kind: 'input-via', index } as const, shape: circle(at, viaRadius(board, via)) }] : [],
+    ),
+  ];
+}
+
+const segmentsOf = (points: Wire['points']): (readonly [Point, Point])[] => points.slice(1).map((to, index) => [points[index] ?? to, to]);
+
+const viaRadius = ({ vias }: Board, via: number): number => (vias[via]?.diameter ?? 0) / 2;
 
 /** The kinds that a pad can have on one layer, from the best to the worst. */
 const PREFERENCE: readonly AccessKind[] = ['full-width-center', 'on-net-node', 'necked-center', 'necked-edge'];

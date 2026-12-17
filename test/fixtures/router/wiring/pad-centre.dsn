@@ -1,0 +1,31 @@
+(pcb pad-centre.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  20000 0  20000 -12000  0 -12000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front a1 3000 -3000)
+      (pin Front a2 17000 -3000)
+      (pin Front a3 10000 -9000)
+    )
+    (padstack Front (shape (rect F.Cu -500 -400 500 400)) (attach off))
+    (padstack Back (shape (rect B.Cu -500 -400 500 400)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2 J1-a3))
+  )
+  (wiring
+    (wire (path F.Cu 200  3000 -3000  17000 -3000)(net A)(type route))
+  )
+)
