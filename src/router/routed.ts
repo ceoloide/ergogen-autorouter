@@ -1,0 +1,85 @@
+import { type Point, dot, orient } from '../geom/point.js';
+import type { NetId, Via, Wire, Wiring } from '../model/board.js';
+import type { EntrySegment } from './access.js';
+import type { RouterContext } from './context.js';
+import { pointOf } from './lattice.js';
+
+/** A node of the lattice. */
+export interface PathStep {
+  readonly layerSlot: number;
+  readonly column: number;
+}
+
+export interface RoutedConnection {
+  readonly net: NetId;
+  /** Two neighbours are one of the 8 in-plane moves apart, or on the same column of two layers, joined by a through via. */
+  readonly steps: readonly PathStep[];
+  /** The entry segment that leads from a pad to the first step, as an index into `Access.entries`. */
+  readonly startEntry: number | null;
+  /** The entry segment that leads from the last step to a pad, as an index into `Access.entries`. */
+  readonly endEntry: number | null;
+  /** Always false: vias into planes are not supported yet. */
+  readonly planeDrop: boolean;
+}
+
+export interface RoutedNet {
+  readonly net: NetId;
+  readonly connections: readonly RoutedConnection[];
+}
+
+/**
+ * The copper of the routed nets, by net id and then in the order of the connections: one wire per entry segment
+ * and per run of steps on one layer, with points only where it bends, and one via per column.
+ */
+export function toWiring(context: RouterContext, nets: readonly RoutedNet[]): Wiring {
+  const copper = [...nets].sort((a, b) => a.net - b.net).map((net) => copperOf(context, net));
+  return { wires: copper.flatMap(({ wires }) => wires), vias: copper.flatMap(({ vias }) => vias) };
+}
+
+/** The copper of one net, as `toWiring` gives it. */
+export function copperOf(
+  { rules, profiles, lattice, access }: Pick<RouterContext, 'rules' | 'profiles' | 'lattice' | 'access'>,
+  { net, connections }: RoutedNet,
+): Wiring {
+  const width = rules.wireWidth(net);
+  const padstack = profiles.via[profiles.viaOf(net)]?.via;
+  if (padstack === undefined) throw new RangeError(`net ${net} has no via profile`);
+  const viaColumns = new Set<number>();
+
+  const entryWires = (id: number | null): Wire[] => {
+    if (id === null) return [];
+    const { layer, width: neck, anchor, end } = entryAt(access.entries, id);
+    return [{ net, layer, width: neck, points: [anchor, end], origin: 'router' }];
+  };
+  const pathWires = (steps: readonly PathStep[]): Wire[] => {
+    const runs: { readonly layerSlot: number; readonly points: Point[] }[] = [];
+    for (const { layerSlot, column } of steps) {
+      const at = pointOf(lattice, column);
+      const run = runs.at(-1);
+      if (run?.layerSlot === layerSlot) {
+        const [from, middle] = run.points.slice(-2);
+        const isStraightOn = from !== undefined && middle !== undefined && orient(from, middle, at) === 0 && dot(middle, from, at) < 0;
+        if (isStraightOn) run.points.pop();
+        run.points.push(at);
+      } else {
+        if (run !== undefined) viaColumns.add(column);
+        runs.push({ layerSlot, points: [at] });
+      }
+    }
+    return runs.flatMap(({ layerSlot, points }): Wire[] => {
+      const layer = lattice.layers[layerSlot];
+      if (layer === undefined) throw new RangeError(`the lattice has no layer slot ${layerSlot}`);
+      return points.length < 2 ? [] : [{ net, layer, width, points, origin: 'router' }];
+    });
+  };
+
+  const wires = connections.flatMap(({ steps, startEntry, endEntry }) => [...entryWires(startEntry), ...pathWires(steps), ...entryWires(endEntry)]);
+  const vias = [...viaColumns].map((column): Via => ({ net, at: pointOf(lattice, column), via: padstack, origin: 'router' }));
+  return { wires, vias };
+}
+
+export function entryAt(entries: readonly EntrySegment[], id: number): EntrySegment {
+  const entry = entries[id];
+  if (entry === undefined) throw new RangeError(`there is no entry segment ${id}`);
+  return entry;
+}
