@@ -1,8 +1,9 @@
-import { contains } from '../geom/distance.js';
+import { contains, intersects } from '../geom/distance.js';
 import { type Point, cross, dot, orient } from '../geom/point.js';
 import { type Shape, capsule, circle } from '../geom/shapes.js';
 import { roundHalfEven } from '../geom/units.js';
-import type { Board, LayerId, NetId, Via, Wire, Wiring } from '../model/board.js';
+import type { Board, LayerId, NetId, Plane, Via, Wire, Wiring } from '../model/board.js';
+import { planeContains } from './planes.js';
 
 /** A straight centre line of copper, or a single point. */
 interface Line {
@@ -39,10 +40,10 @@ interface NetGraph {
   readonly vertices: ReadonlySet<Vertex>;
   /** The pieces of every wire from its start to its end. */
   readonly wires: readonly { readonly index: number; readonly wire: Wire; readonly pieces: readonly Piece[] }[];
-  /** The router vias, by `pointKey`. */
-  readonly viasAt: Map<string, { readonly vias: readonly Via[]; readonly vertices: readonly Vertex[] }>;
+  /** The router vias, by `pointKey`, and the planes of the net that they touch without having their centre in them. */
+  readonly viasAt: Map<string, { readonly vias: readonly Via[]; readonly vertices: readonly Vertex[]; readonly touched: ReadonlySet<Plane> }>;
   readonly inPad: (vertex: Vertex) => boolean;
-  /** Whether the vertex is inside a pad or input wiring of the net. */
+  /** Whether the vertex is inside a pad, input wiring or a plane of the net. */
   readonly anchored: (vertex: Vertex) => boolean;
 }
 
@@ -53,7 +54,8 @@ const pointKey = ({ x, y }: Point): string => `${x} ${y}`;
  * line. Nothing else moves: the result is in the order of `routed`, and cleaning it again changes nothing.
  *
  * Copper of a net is joined where centre lines share a point of the unit grid, at a vertex or not. A wire end or
- * a via centre also counts as joined to the pad or input wiring that it is in. Planes are not considered.
+ * a via centre also counts as joined to the pad, input wiring or plane that it is in, and a via to every plane that
+ * it touches.
  */
 export function cleanupWiring(board: Board, routed: Wiring): Wiring {
   const chains: Chain[] = [];
@@ -88,7 +90,10 @@ function buildGraph(board: Board, net: NetId | null, routed: Wiring): NetGraph {
     copper.some((piece) => piece.layer === layer && contains(piece.shape, at));
   const inPad = (vertex: Vertex): boolean => inside(padCopper, vertex);
   const anchored = (vertex: Vertex): boolean =>
-    inPad(vertex) || inside(inputCopper, vertex) || inputDiscs.some((disc) => contains(disc, vertex.at));
+    inPad(vertex) ||
+    inside(inputCopper, vertex) ||
+    inputDiscs.some((disc) => contains(disc, vertex.at)) ||
+    (net !== null && planeContains(board, net, vertex.layer, vertex.at));
 
   const vertices = new Map<string, Vertex>();
   const vertexAt = (layer: LayerId, at: Point): Vertex => {
@@ -98,11 +103,13 @@ function buildGraph(board: Board, net: NetId | null, routed: Wiring): NetGraph {
     return vertex;
   };
 
-  const viasAt = new Map<string, { vias: Via[]; vertices: Vertex[] }>();
+  const planes = board.planes.filter(ofNet);
+  const viasAt = new Map<string, { vias: Via[]; vertices: Vertex[]; touched: Set<Plane> }>();
   for (const via of routed.vias.filter(ofNet)) {
-    const same = viasAt.get(pointKey(via.at));
-    if (same !== undefined) same.vias.push(via);
-    else viasAt.set(pointKey(via.at), { vias: [via], vertices: board.layers.map(({ id }) => vertexAt(id, via.at)) });
+    const { vias, touched } = viasAt.get(pointKey(via.at)) ?? { vias: [], touched: new Set<Plane>() };
+    const disc = circle(via.at, (board.vias[via.via]?.diameter ?? 0) / 2);
+    for (const plane of planes) if (intersects(plane.shape, disc) && !contains(plane.shape, via.at)) touched.add(plane);
+    viasAt.set(pointKey(via.at), { vias: [...vias, via], vertices: board.layers.map(({ id }) => vertexAt(id, via.at)), touched });
   }
 
   const wires = routed.wires.flatMap((wire, index) => (ofNet(wire) ? [{ index, wire, segments: segmentsOf(wire) }] : []));
@@ -163,8 +170,9 @@ function crossing({ a, b }: Line, other: Line): Point[] {
 }
 
 /**
- * Removes every piece that ends in a vertex with nothing else, and every via that joins fewer than two layers,
- * until none is left.
+ * Removes every piece that ends in a vertex with nothing else, and every via that joins nothing, until none is left.
+ * A via joins what is at its centre on each layer, and each plane that only its disc touches, also if that is on a
+ * layer where there is something at the centre.
  */
 function prune({ vertices, viasAt, anchored }: NetGraph): void {
   const queue = [...vertices];
@@ -172,7 +180,7 @@ function prune({ vertices, viasAt, anchored }: NetGraph): void {
   for (const vertex of queue) {
     const via = viasAt.get(pointKey(vertex.at));
     if (via !== undefined) {
-      if (via.vertices.filter((end) => end.pieces.size > 0 || anchored(end)).length >= 2) continue;
+      if (via.vertices.filter((end) => end.pieces.size > 0 || anchored(end)).length + via.touched.size >= 2) continue;
       viasAt.delete(pointKey(vertex.at));
       queue.push(...via.vertices);
     } else {

@@ -9,7 +9,7 @@ import { type CostModel, type Endpoint, HARD_BLOCK, type SearchRequest, findPath
 import { viaLegal, wireLegal } from '../../src/router/static-maps.js';
 import { writeSes } from '../../src/ses/write.js';
 import { verifyBoard } from '../../src/verify/verify.js';
-import { RANDOM_OPTIONS, STACKS, contextOf, endpointsOf, generator, netNamed, padNamed, randomDsn } from '../fixtures/router/search/boards.js';
+import { PRICED, RANDOM_OPTIONS, STACKS, cheapest, contextOf, costOf, endpointsOf, generator, netNamed, padNamed, randomDsn } from '../fixtures/router/search/boards.js';
 import { readFixture } from '../helpers/fixtures.js';
 
 type Window = SearchRequest['window'];
@@ -34,24 +34,6 @@ function found(context: RouterContext, request: SearchRequest, cost: CostModel =
   const { connection } = findPath(context, request, cost);
   if (connection === null) throw new Error('there must be a path');
   return connection;
-}
-
-/** What a connection costs, step by step. */
-function costOf(context: RouterContext, { net, steps, startEntry, endEntry }: RoutedConnection, cost: CostModel): number {
-  const { profiles, lattice, access, occupancy } = context;
-  const wire = (layerSlot: number, column: number): number => occupancy.wire(profiles.wireOf(net), layerSlot, column);
-  const entries = [startEntry, endEntry].reduce<number>((sum, id) => {
-    const entry = id === null ? undefined : access.entries[id];
-    return entry === undefined ? sum : sum + cost.step(Math.ceil((10 * Math.sqrt(sqDist(entry.anchor, entry.end))) / lattice.pitch), occupancy.entry(entry.id), 0);
-  }, 0);
-  return steps.reduce((sum, { layerSlot, column }, index) => {
-    const before = steps[index - 1];
-    if (before === undefined) return steps.length === 1 ? sum : sum + cost.step(10, wire(layerSlot, column), 0);
-    if (before.layerSlot !== layerSlot) return sum + cost.step(cost.via, Math.max(wire(layerSlot, column), occupancy.via(profiles.viaOf(net), column)), 0);
-    const { x, y } = pointOf(lattice, column);
-    const from = pointOf(lattice, before.column);
-    return sum + cost.step(x !== from.x && y !== from.y ? 14 : 10, wire(layerSlot, column), 0);
-  }, entries);
 }
 
 describe('a search on an empty board', () => {
@@ -250,9 +232,6 @@ it('takes 5 bytes per node of the window, of the 7 that are allowed', () => {
   expect(bytes).toBe(5 * 2 * context.lattice.nx * context.lattice.ny);
 });
 
-/** Foreign copper at a price, like the one that negotiation uses. */
-const PRICED: CostModel = { via: 70, step: (base, occupancy) => base * (1 + 3 * occupancy) };
-
 it('gives every entry segment a base cost, however short, so that a price can be a multiple of it', () => {
   // The pad is 15 um from a node, and the pitch is 406.5 um.
   const context = contextOf(`(pcb short (resolution um 10) (unit um)
@@ -274,52 +253,6 @@ it('gives every entry segment a base cost, however short, so that a price can be
   findPath(context, request, { via: 200, step });
   expect(Math.min(...bases)).toBe(1);
 });
-
-/** The cost of the cheapest connection, by relaxing every step in the lattice until nothing changes. Infinity if there is none. */
-function cheapest(context: RouterContext, { net, sources, targets }: SearchRequest, cost: CostModel): number {
-  const { profiles, lattice, maps, access, occupancy } = context;
-  const { nx, ny, layers } = lattice;
-  const [wireProfile, viaProfile] = [profiles.wireOf(net), profiles.viaOf(net)];
-  const step = (base: number, slot: number, column: number): number =>
-    wireLegal(maps, net, wireProfile, slot, column) ? cost.step(base, occupancy.wire(wireProfile, slot, column), 0) : Infinity;
-  const ends = (endpoints: readonly Endpoint[]): { key: number; price: number }[] =>
-    endpoints.map((endpoint) => {
-      if (endpoint.kind === 'node') return { key: endpoint.layerSlot * nx * ny + endpoint.column, price: 0 };
-      const entry = access.entries[endpoint.entry];
-      if (entry === undefined) throw new Error('there must be such an entry segment');
-      const base = Math.ceil((10 * Math.sqrt(sqDist(entry.anchor, entry.end))) / lattice.pitch);
-      return { key: layers.indexOf(entry.layer) * nx * ny + entry.column, price: cost.step(base, occupancy.entry(entry.id), 0) };
-    });
-  const costs = new Array<number>(layers.length * nx * ny).fill(Infinity);
-  const [from, to] = [ends(sources), ends(targets)];
-  for (const { key, price } of from) costs[key] = Math.min(costs[key] ?? Infinity, price + step(10, Math.floor(key / (nx * ny)), key % (nx * ny)));
-  for (let changed = true; changed; ) {
-    changed = false;
-    costs.forEach((here, key) => {
-      if (here === Infinity) return;
-      const [slot, column] = [Math.floor(key / (nx * ny)), key % (nx * ny)];
-      const [x, y] = [column % nx, Math.floor(column / nx)];
-      const relax = (next: number, price: number): void => {
-        if (here + price >= (costs[next] ?? 0)) return;
-        costs[next] = here + price;
-        changed = true;
-      };
-      for (const dx of [-1, 0, 1]) {
-        for (const dy of [-1, 0, 1]) {
-          if ((dx === 0 && dy === 0) || x + dx < 0 || x + dx >= nx || y + dy < 0 || y + dy >= ny) continue;
-          relax(key + dy * nx + dx, step(dx !== 0 && dy !== 0 ? 14 : 10, slot, column + dy * nx + dx));
-        }
-      }
-      if (!viaLegal(maps, net, viaProfile, column)) return;
-      layers.forEach((_, other) => {
-        if (other === slot || !wireLegal(maps, net, wireProfile, other, column)) return;
-        relax(other * nx * ny + column, cost.step(cost.via, Math.max(occupancy.via(viaProfile, column), occupancy.wire(wireProfile, other, column)), 0));
-      });
-    });
-  }
-  const meetings = from.flatMap((source) => to.filter(({ key }) => key === source.key).map(({ price }) => source.price + price));
-  return Math.min(...meetings, ...to.map(({ key, price }) => (costs[key] ?? Infinity) + price));
-}
 
 describe('random boards', () => {
   const cases = STACKS.map((stack, index) => ({ name: stack.join('-'), stack, seed: 20261217 + index }));

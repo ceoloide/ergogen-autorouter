@@ -1,5 +1,6 @@
-import { contains } from '../geom/distance.js';
+import { contains, intersects } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
+import { circle } from '../geom/shapes.js';
 import type { Board, LayerId, NetId, Via, Wire, Wiring } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
 import type { CopperIndex, CopperItem } from './clearance.js';
@@ -18,11 +19,12 @@ export function structureViolations(board: Board, routed: Wiring, items: readonl
       const eligible = self === undefined ? ref.kind === 'pad' : !(ref.kind === self.kind && ref.index === self.index && ref.origin === self.origin);
       return eligible && contains(shape, p);
     });
-  const inPlane = (p: Point, net: NetId, layer: LayerId): boolean =>
-    board.planes.some((plane) => plane.net === net && plane.layer === layer && contains(plane.shape, p));
-  const anchored = (p: Point, self: ItemRef, layers: readonly LayerId[]): boolean => {
+  /** Whether the end of a wire or the centre of a via is in copper of the net. A plane only has to be within `planeReach` of it. */
+  const anchored = (p: Point, self: ItemRef, layers: readonly LayerId[], planeReach: number): boolean => {
     const { net } = self;
-    return net !== null && layers.some((layer) => inCopper(p, net, layer, self) || inPlane(p, net, layer));
+    const inPlane = (layer: LayerId): boolean =>
+      board.planes.some((plane) => plane.net === net && plane.layer === layer && intersects(plane.shape, circle(p, planeReach)));
+    return net !== null && layers.some((layer) => inCopper(p, net, layer, self) || inPlane(layer));
   };
 
   const wireViolations = (wire: Wire, index: number): Violation[] => {
@@ -37,7 +39,7 @@ export function structureViolations(board: Board, routed: Wiring, items: readonl
       ...(badWidth === undefined ? [] : [{ kind: 'width', layer, at: badWidth, a } as const]),
       ...(board.layers[layer]?.routable === true ? [] : [{ kind: 'layer', layer, at: start, a } as const]),
       ...(offGrid === undefined ? [] : [{ kind: 'off-grid', layer, at: offGrid, a } as const]),
-      ...[start, end].filter((point) => !anchored(point, a, [layer])).map((at) => ({ kind: 'dangling', layer, at, a }) as const),
+      ...[start, end].filter((point) => !anchored(point, a, [layer], 0)).map((at) => ({ kind: 'dangling', layer, at, a }) as const),
     ];
   };
 
@@ -58,7 +60,7 @@ export function structureViolations(board: Board, routed: Wiring, items: readonl
     return [
       ...(net === null || board.classes[board.nets[net]?.classId ?? -1]?.via === via ? [] : [violation('via-padstack')]),
       ...(onGrid(at) ? [] : [violation('off-grid')]),
-      ...(anchored(at, a, allLayers) ? [] : [violation('dangling')]),
+      ...(anchored(at, a, allLayers, (board.vias[via]?.diameter ?? 0) / 2) ? [] : [violation('dangling')]),
     ];
   };
 

@@ -1,6 +1,6 @@
 import type { RouterContext } from './context.js';
 import type { Lattice } from './lattice.js';
-import type { PathStep, RoutedConnection } from './routed.js';
+import { type PathStep, type RoutedConnection, viaColumnsOf } from './routed.js';
 import { type CostModel, VIA_COST } from './search.js';
 
 // Negotiated congestion after McMurchie and Ebeling (PathFinder, 1995): a net may use the place of another at a
@@ -44,16 +44,13 @@ interface Crowded {
 }
 
 /** The net of the connection must be counted by the occupancy. */
-function crowdedPlaces({ profiles, occupancy }: RouterContext, { net, steps, startEntry, endEntry }: RoutedConnection): Crowded {
+function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: RoutedConnection): Crowded {
+  const { net, steps, startEntry, endEntry } = connection;
   const [wireProfile, viaProfile] = [profiles.wireOf(net), profiles.viaOf(net)];
   const entries = [startEntry, endEntry].filter((entry) => entry !== null).filter((entry) => occupancy.entry(entry) > 0);
-  if (steps.length < 2) return { entries, nodes: [], vias: [] }; // Two endpoints that meet. No wire passes the node.
-  // The net itself is one of those that are counted at its own nodes and vias.
-  const nodes = steps.filter(({ layerSlot, column }) => occupancy.wire(wireProfile, layerSlot, column) > 1);
-  const vias = steps
-    .filter(({ layerSlot }, index) => index > 0 && steps[index - 1]?.layerSlot !== layerSlot)
-    .map(({ column }) => column)
-    .filter((column) => occupancy.via(viaProfile, column) > 1);
+  // The net itself is one of those that are counted at its own nodes and vias. No wire passes a node that is alone.
+  const nodes = steps.length < 2 ? [] : steps.filter(({ layerSlot, column }) => occupancy.wire(wireProfile, layerSlot, column) > 1);
+  const vias = viaColumnsOf(connection).filter((column) => occupancy.via(viaProfile, column) > 1);
   return { entries, nodes, vias };
 }
 

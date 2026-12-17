@@ -3,7 +3,7 @@ import { EMPTY_WIRING, type NetConnectivity } from '../../src/model/board.js';
 import type { RouterContext } from '../../src/router/context.js';
 import { pointOf } from '../../src/router/lattice.js';
 import { type RoutedConnection, toWiring } from '../../src/router/routed.js';
-import { type Endpoint, HARD_BLOCK, findPath } from '../../src/router/search.js';
+import { type Target, HARD_BLOCK, findPath } from '../../src/router/search.js';
 import { type TreeSearch, fixedEndpoints, growTree } from '../../src/router/tree.js';
 import { netConnectivity } from '../../src/verify/connectivity.js';
 import { contextOf, endpointsOf, netNamed, padNamed } from '../fixtures/router/search/boards.js';
@@ -40,10 +40,10 @@ function grow(context: RouterContext, name: string): Made[] {
 }
 
 const connectionsOf = (made: readonly Made[]): RoutedConnection[] => made.flatMap(({ connection }) => connection ?? []);
-const keysOf = (endpoints: readonly Endpoint[]): Set<string> => new Set(endpoints.map((endpoint) => JSON.stringify(endpoint)));
+const keysOf = (endpoints: readonly Target[]): Set<string> => new Set(endpoints.map((endpoint) => JSON.stringify(endpoint)));
 
 /** The names of the pads whose endpoints are all among `endpoints`. */
-const padsIn = (context: RouterContext, endpoints: readonly Endpoint[]): string[] => {
+const padsIn = (context: RouterContext, endpoints: readonly Target[]): string[] => {
   const keys = keysOf(endpoints);
   return context.board.pads.filter(({ id }) => [...keysOf(endpointsOf(context, id))].every((key) => keys.has(key))).map(({ pin }) => pin);
 };
@@ -140,5 +140,17 @@ describe('a tree', () => {
     const narrow = contextOf(readFixture('router/access/too-narrow.dsn'));
     expect(endpointsOf(narrow, padNamed(narrow.board, 'a1').id)).toEqual([]);
     expect(grow(narrow, 'A')).toEqual([]);
+  });
+
+  it('misses one connection between two pads, if one of them has no access or neither has', () => {
+    const one = readFixture('router/access/too-narrow.dsn');
+    const neither = one.replace('(pin Round a2 6500 -4500)', '(pin Finger a2 5051 -2000) (pin Finger x1 4751 -2000) (pin Finger x2 5351 -2000)');
+    for (const [dsn, withoutAccess] of [[one, ['a1']], [neither, ['a1', 'a2']]] as const) {
+      const context = contextOf(dsn);
+      const { value, done } = growTree(context, fixedEndpoints(context), connectivityOf(context, 'A')).next();
+      if (done !== true) throw new Error('there must be no search');
+      expect(value.missing).toBe(unroutedWith(context, 'A', []));
+      expect(value.cutOff.map((pad) => context.board.pads[pad]?.pin)).toEqual(withoutAccess);
+    }
   });
 });

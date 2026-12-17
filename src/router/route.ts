@@ -13,8 +13,8 @@ import { createOccupancy } from './occupancy.js';
 import { buildProfiles } from './profiles.js';
 import { type RoutedConnection, type RoutedNet, copperOf, toWiring } from './routed.js';
 import { type CostModel, searchPath } from './search.js';
-import { buildStaticMaps } from './static-maps.js';
-import { type TreeSearch, fixedEndpoints, growTree } from './tree.js';
+import { type StaticMaps, buildStaticMaps } from './static-maps.js';
+import { type Remainder, fixedEndpoints, growTree } from './tree.js';
 
 export interface RouteProgress {
   /** Building the maps of the board, routing, or checking the result. */
@@ -47,14 +47,27 @@ export interface RouteHooks {
   readonly onProgress?: (progress: RouteProgress) => void;
 }
 
+/** `missing` is an estimate if connections were ripped or a limit stopped the search. */
+type RoutedTree = RoutedNet & Remainder;
+
+/** A result with no conflicts, and what it needs. */
+interface Attempt {
+  readonly lattice: Lattice;
+  readonly longNecks: ReadonlySet<number>;
+  readonly nets: readonly RoutedTree[];
+  readonly missing: number;
+}
+
 type StoppedBy = 'converged' | 'passes' | 'effort' | 'time';
 
 export interface RouteSession {
   /**
    * Routes the nets in passes. A net may come too close to others at a price, and then is in conflict with them. Every
    * pass after the first rips and reroutes the nets in conflict, at a higher price. If that does not help, all nets are
-   * routed anew on a lattice of half the pitch, once, and the better result stays. It has converged when there is no
-   * conflict and no other pass would add a connection, also if some are missing, or when many passes have not helped.
+   * routed anew on a lattice of half the pitch, once. If a connection has no way past the fixed copper, they are routed
+   * anew on a finer lattice as long as there is one, and then with long necks at the pads that are cut off. The best
+   * result stays. It has converged when there is no conflict and no other pass would add a connection, also if some are
+   * missing, or when many passes have not helped.
    * If there still are conflicts when it stops, it rips connections until there are none.
    * Rejects with a `DOMException` named `AbortError` if the signal is aborted.
    */
@@ -85,43 +98,47 @@ export function createRouteSession(
 ): RouteSession {
   const profiles = buildProfiles(board, rules);
   let lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes });
+  /** The pads that have long necks. */
+  let longNecks: ReadonlySet<number> = new Set();
+  let maps: StaticMaps | undefined;
   let prepared: RouterContext | undefined;
   const prepare = (): RouterContext => {
     if (prepared !== undefined) return prepared;
-    const maps = buildStaticMaps(board, rules, profiles, lattice);
-    const access = buildAccess(board, rules, profiles, maps);
+    if (maps?.lattice !== lattice) maps = buildStaticMaps(board, rules, profiles, lattice);
+    const access = buildAccess(board, rules, profiles, maps, longNecks);
     prepared = { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access) };
     return prepared;
   };
 
   /** What `occupancy` counts. */
-  const routed = new Map<NetId, RoutedNet>();
-  const setRouted = ({ occupancy }: RouterContext, net: NetId, connections: readonly RoutedConnection[]): void => {
-    const before = routed.get(net);
+  const routed = new Map<NetId, RoutedTree>();
+  const setRouted = ({ occupancy }: RouterContext, tree: RoutedTree): void => {
+    const before = routed.get(tree.net);
     if (before !== undefined) occupancy.unstamp(before);
-    routed.delete(net);
-    if (connections.length === 0) return;
-    const after = { net, connections };
-    occupancy.stamp(after);
-    routed.set(net, after);
+    occupancy.stamp(tree);
+    routed.delete(tree.net); // The last one that was routed comes last.
+    routed.set(tree.net, tree);
   };
   const rip = (context: RouterContext, ripped: ReadonlySet<RoutedConnection>): void => {
-    for (const net of new Set([...ripped].map((connection) => connection.net))) {
-      setRouted(context, net, (routed.get(net)?.connections ?? []).filter((connection) => !ripped.has(connection)));
+    for (const id of new Set([...ripped].map(({ net }) => net))) {
+      const { connections = [], missing = 0, cutOff = [] } = routed.get(id) ?? {};
+      const kept = connections.filter((connection) => !ripped.has(connection));
+      setRouted(context, { net: id, connections: kept, missing: missing + connections.length - kept.length, cutOff });
     }
   };
-  /** The lattice of half the pitch. Null if it is the one in use, or if `maxLatticeNodes` does not allow it. */
+  /** The lattice of half the pitch. Null if there is none, or if `maxLatticeNodes` does not allow it. */
   const finerLattice = (): Lattice | null => {
-    if (lattice.k === 8) return null;
-    const finer = buildLattice(board, profiles, { k: 8, maxLatticeNodes });
-    return finer.pitch === pitchFor(profiles.finest, 8) ? finer : null;
+    if (lattice.k === 16) return null;
+    const k = lattice.k === 4 ? 8 : 16;
+    const finer = buildLattice(board, profiles, { k, maxLatticeNodes });
+    return finer.pitch === pitchFor(profiles.finest, k) ? finer : null;
   };
-  /** Goes on with another lattice and these nets, which must be routed on it. */
-  const moveTo = (other: Lattice, nets: readonly RoutedNet[]): void => {
-    lattice = other;
+  /** Goes on with another lattice and other long necks, and with these nets, which must be routed with them. */
+  const moveTo = (other: Pick<Attempt, 'lattice' | 'longNecks'>, nets: readonly RoutedTree[]): void => {
+    ({ lattice, longNecks } = other);
     prepared = undefined;
     routed.clear();
-    for (const { net, connections } of nets) setRouted(prepare(), net, connections);
+    for (const tree of nets) setRouted(prepare(), tree);
   };
   const inConflict = (context: RouterContext, nets: Iterable<NetId>): RoutedConnection[] =>
     [...nets].flatMap((net) => routed.get(net)?.connections ?? []).filter((connection) => conflictsOf(context, connection) > 0);
@@ -135,27 +152,29 @@ export function createRouteSession(
       rip(context, new Set([worst.connection]));
     }
   };
-  const countConnections = (nets: Iterable<RoutedNet>): number => [...nets].reduce((sum, { connections }) => sum + connections.length, 0);
+  const toRoute = new Map(connectivity.filter((net) => net.unrouted > 0).map((net) => [net.net, net]));
+  /** A via can connect several planes at once, so the number of connections that were made does not tell. */
+  const countMissing = (): number => [...toRoute.values()].reduce((sum, { net, unrouted }) => sum + (routed.get(net)?.missing ?? unrouted), 0);
   let lastWiring = EMPTY_WIRING;
 
   const run = async ({ signal, onProgress }: RouteHooks): ReturnType<RouteSession['run']> => {
     const clock = startClock(signal);
-    const unrouted = new Map(connectivity.filter((net) => net.unrouted > 0).map((net) => [net.net, net]));
     let [passes, expansions, conflicts] = [0, 0, 0];
-    const countRouted = (): number => [...unrouted.values()].filter(({ net, unrouted: needed }) => routed.get(net)?.connections.length === needed).length;
+    const countRouted = (): number => [...routed.values()].filter(({ missing }) => missing === 0).length;
     const report = async (phase: RouteProgress['phase']): Promise<void> => {
       await clock.checkpoint();
-      onProgress?.({ phase, pass: passes, netsTotal: unrouted.size, netsRouted: countRouted(), conflicts, expansions });
+      onProgress?.({ phase, pass: passes, netsTotal: toRoute.size, netsRouted: countRouted(), conflicts, expansions });
     };
 
-    /** Adds what the searches find to `connections`. Returns the limit that stopped it, if one did. */
+    /** Adds what the searches find to `connections`. Returns what is missing, or the limit that stopped it. */
     const connect = async (
       context: RouterContext,
-      searches: Generator<TreeSearch, void, RoutedConnection | null>,
+      searches: ReturnType<typeof growTree>,
       cost: CostModel,
       connections: RoutedConnection[],
-    ): Promise<'effort' | 'time' | null> => {
-      for (let next = searches.next(); !next.done; ) {
+    ): Promise<Remainder | 'effort' | 'time'> => {
+      let next = searches.next();
+      while (!next.done) {
         const search = searchPath(context, { ...next.value, maxExpansions: effortLimit - expansions }, cost);
         let found: ReturnType<typeof search.next>;
         do {
@@ -169,10 +188,14 @@ export function createRouteSession(
         else if (expansions >= effortLimit) return 'effort';
         next = searches.next(connection);
       }
-      return null;
+      return next.value;
     };
-    /** Makes passes on the lattice in use. Returns why it stopped, or null if other passes there seem to be no use. */
-    const negotiate = async (order: readonly NetId[], isLastLattice: boolean): Promise<StoppedBy | null> => {
+    /**
+     * Makes passes on the lattice in use. Returns why it stopped: `stuck` if other passes there seem to be no use, and
+     * `missing` if a connection has no way past the fixed copper, which other passes cannot change. The last attempt
+     * routes the others nevertheless.
+     */
+    const negotiate = async (order: readonly NetId[], isFirst: boolean, isLast: boolean): Promise<StoppedBy | 'stuck' | 'missing'> => {
       const context = prepare();
       const endpoints = fixedEndpoints(context);
       let [fewest, fewestAt] = [Infinity, 0];
@@ -182,44 +205,58 @@ export function createRouteSession(
         await report('route');
         const cost = negotiatedCost(pressureOf(pass));
         for (const id of order) {
-          const net = unrouted.get(id);
+          const net = toRoute.get(id);
           if (net === undefined || (pass > 1 && inConflict(context, [id]).length === 0)) continue;
-          setRouted(context, id, []);
+          setRouted(context, { net: id, connections: [], missing: net.unrouted, cutOff: [] });
           const connections: RoutedConnection[] = [];
           // A net that is still in conflict may need a detour out of the windows that it was routed in before.
-          const stoppedBy = await connect(context, growTree(context, endpoints, net, pass - 1), cost, connections);
-          setRouted(context, id, connections);
-          if (stoppedBy !== null) return stoppedBy;
+          const outcome = await connect(context, growTree(context, endpoints, net, pass - 1), cost, connections);
+          if (typeof outcome === 'string') {
+            setRouted(context, { net: id, connections, missing: Math.max(1, net.unrouted - connections.length), cutOff: [] });
+            return outcome;
+          }
+          setRouted(context, { net: id, connections, ...outcome });
           await report('route');
         }
         const found = inConflict(context, order);
         conflicts = found.length;
         if (conflicts < fewest) [fewest, fewestAt] = [conflicts, pass];
-        // A connection is only missing if fixed copper is in its way, so it would be missing after any other pass.
-        if (!isLastLattice && countRouted() < unrouted.size) return null;
+        const isMissing = countRouted() < toRoute.size;
+        if (isMissing && !isLast) return 'missing';
         if (conflicts === 0) return 'converged';
-        if (pass - fewestAt >= (isLastLattice ? LAST_PATIENCE : PATIENCE)) return null;
+        if (pass - fewestAt >= (isFirst || isMissing ? PATIENCE : LAST_PATIENCE)) return 'stuck';
         for (const connection of found) recordConflict(context, connection);
       }
     };
     const route = async (): Promise<StoppedBy> => {
-      if (unrouted.size === 0) return 'converged';
+      if (toRoute.size === 0) return 'converged';
       if (maxPasses < 1) return 'passes';
-      const order = netOrder(board, [...unrouted.keys()], seed);
-      const finer = finerLattice();
-      const hasAccess = finer === null || prepare().access.terminals.every(({ kind }) => kind !== 'none');
-      if (finer !== null && hasAccess) {
-        const stoppedBy = await negotiate(order, false);
-        if (stoppedBy !== null) return stoppedBy;
-        if (passes >= maxPasses) return 'passes'; // Saves the maps of the finer lattice.
+      const order = netOrder(board, [...toRoute.keys()], seed);
+      let best: Attempt | null = null;
+      /** Of the lattices that nets were routed on, the coarsest with the fewest connections that have no way past the fixed copper. */
+      let open = { lattice, blocked: Infinity };
+      let isLast = false;
+      for (;;) {
+        const finer = finerLattice();
+        const isFirst = lattice.k === 4 && finer !== null && !isLast;
+        const hasAccess = !isFirst || prepare().access.terminals.every(({ kind }) => kind !== 'none');
+        const outcome = hasAccess ? await negotiate(order, isFirst, isLast) : 'missing';
+        const blocked = countMissing();
+        if (hasAccess && blocked < open.blocked) open = { lattice, blocked };
+        ripConflicts();
+        if (best === null || countMissing() <= best.missing) best = { lattice, longNecks, nets: [...routed.values()], missing: countMissing() };
+        const goesOn = outcome === 'missing' || (outcome === 'stuck' && isFirst);
+        // Without another pass to make, this saves the maps.
+        if (goesOn && passes < maxPasses) {
+          isLast = finer === null;
+          const cutOff = new Set([...routed.values()].flatMap((tree) => tree.cutOff));
+          moveTo(finer === null ? { lattice: open.lattice, longNecks: cutOff } : { lattice: finer, longNecks }, []);
+          continue;
+        }
+        if (countMissing() > best.missing) moveTo(best, best.nets);
+        if (goesOn) return 'passes';
+        return outcome === 'stuck' ? 'converged' : outcome;
       }
-      ripConflicts();
-      const coarse = { lattice, nets: [...routed.values()] };
-      if (finer !== null) moveTo(finer, []);
-      const stoppedBy = (await negotiate(order, true)) ?? 'converged';
-      ripConflicts();
-      if (countConnections(routed.values()) < countConnections(coarse.nets)) moveTo(coarse.lattice, coarse.nets);
-      return stoppedBy;
     };
 
     await report('prepare');
@@ -253,9 +290,12 @@ export function createRouteSession(
   };
 }
 
-/** For how many passes the number of conflicts may stay at its lowest before the router tries the finer lattice. */
+/**
+ * For how many passes the number of conflicts may stay at its lowest before the router tries the finer lattice, or gives
+ * up on a board that cannot be completed.
+ */
 const PATIENCE = 8;
-/** The same before it gives up, if there is no finer lattice. */
+/** The same before it gives up on a board that may be completed, if it has tried the finer lattice. */
 const LAST_PATIENCE = 30;
 
 const isOver = (clock: Clock, timeLimitMs: number | null): boolean => timeLimitMs !== null && clock.elapsedMs() >= timeLimitMs;

@@ -55,6 +55,9 @@ function accessOf({ board, access }: Setup, pin: string): { pad: Pad; kind: Acce
 
 const copperOn = ({ copper }: Pad, layer: number): Shape[] => copper.filter((piece) => piece.layer === layer).map(({ shape }) => shape);
 const isIn = (shapes: readonly Shape[], p: Point): boolean => shapes.some((shape) => contains(shape, p));
+/** Whether the circle of this radius around p is in the shape. */
+const holds = (shape: Shape, p: Point, radius: number): boolean =>
+  Array.from({ length: 240 }, (_, index) => (index * Math.PI) / 120).every((angle) => contains(shape, { x: p.x + radius * Math.cos(angle), y: p.y + radius * Math.sin(angle) }));
 /** The distance from p to the farthest point of some shapes. */
 const circumradius = (shapes: readonly Shape[], p: Point): number =>
   Math.max(
@@ -318,6 +321,30 @@ function randomBoard(random: (bound: number) => number): Board {
   return board;
 }
 
+describe('a long neck', () => {
+  const board = loadBoard(readFixture('router/route/long-neck.dsn')).board;
+  const { rules, profiles, lattice, maps, access } = setup(board, {}, 16);
+  const { id, center } = padNamed(board, 'a1');
+  const long = buildAccess(board, rules, profiles, maps, new Set([id]));
+  const added = long.entries.slice(access.entries.length);
+
+  it('is there only for the pads that are asked for, after all other segments', () => {
+    expect(access.entries.filter(({ anchorKind }) => anchorKind === 'inner')).toEqual([]);
+    expect(long.entries.slice(0, access.entries.length)).toEqual(access.entries);
+    expect([long.terminals, added.length > 0, new Set(added.map(({ pad, anchorKind }) => `${pad} ${anchorKind}`))]).toEqual([access.terminals, true, new Set([`${id} inner`])]);
+    expect(long.entries.map((entry) => entry.id)).toEqual(long.entries.map((_, index) => index));
+  });
+
+  it('starts in the pad, ends at a legal node past the pads around it, and breaks no rule', () => {
+    const copper = copperOn(padNamed(board, 'a1'), 0);
+    expect(added.every(({ anchor, net, column, end }) => isIn(copper, anchor) && wireLegal(maps, net, profiles.wireOf(net), 0, column) && sqDist(end, pointOf(lattice, column)) === 0)).toBe(true);
+    expect(added.some(({ end }) => end.y < center.y - 36_000)).toBe(true);
+    const wires = added.map(entryWire);
+    expect(wires.every(({ width }) => width >= 1000 && width <= 10_000)).toBe(true);
+    expect(verifyBoard(board, { wires, vias: [] }).routerIntroduced.filter(({ kind }) => kind !== 'dangling')).toEqual([]);
+  });
+});
+
 describe('random boards', () => {
   const options = { edgeClearance: 250, holeClearance: 300 };
   const boards = (seed: number, count: number): Setup[] => {
@@ -352,7 +379,7 @@ describe('random boards', () => {
   });
 
   it('have entry segments of the widest legal width, from the right anchor to the right end', () => {
-    const seen = { center: 0, edge: 0, node: 0, 'own-copper': 0, necked: 0 };
+    const seen = { center: 0, edge: 0, inner: 0, node: 0, 'own-copper': 0, necked: 0, narrow: 0 };
     for (const { board, rules, profiles, lattice, maps, access } of boards(4711, 40)) {
       const foreignOf = (net: NetId, layer: number): { shape: Shape; keepAway: number }[] => [
         ...copperItems(board, EMPTY_WIRING)
@@ -388,6 +415,15 @@ describe('random boards', () => {
         const fits = (w: number): boolean => isClear(net, layer, capsule(anchor, end, w / 2));
         expect(width).toBeGreaterThanOrEqual(rules.minNeckWidth(net));
         expect(width).toBeLessThanOrEqual(rules.wireWidth(net));
+        const [before] = access.entries.slice(Math.max(0, index - 1), index);
+        if (before !== undefined && before.pad === pad && before.layer === layer && before.column === column) {
+          // The second one to a node is as wide as the pad, if the first one is wider.
+          const circleAtCenter = (diameter: number): boolean => copperOn(owner, layer).some((shape) => holds(shape, owner.center, diameter / 2));
+          expect([anchorKind, width < before.width, fits(width)]).toEqual(['center', true, true]);
+          expect(width === rules.minNeckWidth(net) || (circleAtCenter(width) && !circleAtCenter(width + 1))).toBe(true);
+          seen.narrow += 1;
+          return;
+        }
         expect([fits(width), width === rules.wireWidth(net) || !fits(width + 1)]).toEqual([true, true]);
         seen[anchorKind] += 1;
         seen[endsIn] += 1;
@@ -412,11 +448,12 @@ describe('random boards', () => {
             return isClear(net, layer, capsule(pad.center, end, rules.minNeckWidth(net) / 2));
           });
           const actual = access.entries.filter((entry) => entry.pad === id && entry.layer === layer && entry.anchorKind === 'center').map(({ column }) => column);
-          expect(actual).toEqual(expected);
+          expect([...new Set(actual)]).toEqual(expected);
         });
       }
     }
-    expect(Math.min(...Object.values(seen))).toBeGreaterThan(20);
+    const { inner, ...others } = seen;
+    expect([inner, Math.min(...Object.values(others)) > 20]).toEqual([0, true]);
   }, 60_000);
 
   it('have no violation along any path over legal nodes with the entry segments at its ends', () => {

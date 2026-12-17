@@ -160,6 +160,10 @@ describe('router structure', () => {
       expect(check([via([350000, -300000], { net: GND })])).toEqual([]);
       expect(check([via([350000, -300000])])).toEqual(['dangling via0 at 350000,-300000']);
       expect(check([via([450000, -300000], { net: GND })])).toEqual(['dangling via0 at 450000,-300000']);
+      // The plane ends at x = 400000. A via only has to touch it, with its radius of 3000, but a wire has to end in it.
+      expect(check([via([403000, -300000], { net: GND })])).toEqual([]);
+      expect(check([via([403001, -300000], { net: GND })])).toEqual(['dangling via0 at 403001,-300000']);
+      expect(check([wire([[390000, -300000], [400001, -300000]], { net: GND, layer: INNER })])).toContain('dangling wire0 at 400001,-300000');
       // The plane is not on the layer of this wire.
       expect(check([wire([[350000, -300000], [360000, -300000]], { net: GND })])).toHaveLength(2);
     });

@@ -1,0 +1,38 @@
+(pcb long-neck-finer.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (boundary (path pcb 0  0 0  10000 0  10000 -17000  0 -17000  0 0))
+    (keepout "" (polygon F.Cu 0  0 -12000  4450 -12000  4450 -17000  0 -17000  0 -12000))
+    (keepout "" (polygon F.Cu 0  5550 -12000  10000 -12000  10000 -17000  5550 -17000  5550 -12000))
+    (via Via)
+    (rule (width 1000) (clearance 254))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Oval a1 5000 -5000)
+      (pin Round a2 5000 -16000)
+      (pin Oval x99 2460 -2460)
+      (pin Oval x09 5000 -2460)
+      (pin Oval x19 7540 -2460)
+      (pin Oval x90 2460 -5000)
+      (pin Oval x10 7540 -5000)
+      (pin Oval x91 2460 -7540)
+      (pin Oval x01 5000 -7540)
+      (pin Oval x11 7540 -7540)
+    )
+    (padstack Oval (shape (path F.Cu 1727.2  0 -152.4  0 152.4)) (attach off))
+    (padstack Round (shape (circle F.Cu 1000)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+  )
+  (wiring
+  )
+)
