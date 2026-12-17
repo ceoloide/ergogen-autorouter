@@ -1,0 +1,31 @@
+(pcb far-row.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (boundary (path pcb 0  0 0  9820 0  9820 -12500  0 -12500  0 0))
+    (via Via)
+    (rule (width 1000) (clearance 254))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Round a1 4910 -2000)
+      (pin Round a2 4910 -11000)
+      (pin Round x1 1100 -6500)
+      (pin Round x2 3640 -6500)
+      (pin Round x3 6180 -6500)
+      (pin Round x4 8720 -6500)
+    )
+    (padstack Round (shape (circle F.Cu 1727.2)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+  )
+  (wiring
+  )
+)

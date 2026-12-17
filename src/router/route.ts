@@ -63,11 +63,11 @@ type StoppedBy = 'converged' | 'passes' | 'effort' | 'time';
 export interface RouteSession {
   /**
    * Routes the nets in passes. A net may come too close to others at a price, and then is in conflict with them. Every
-   * pass after the first rips and reroutes the nets in conflict, at a higher price. If that does not help, all nets are
-   * routed anew on a lattice of half the pitch, once. If a connection has no way past the fixed copper, they are routed
-   * anew on a finer lattice as long as there is one, and then with long necks at the pads that are cut off. The best
-   * result stays. It has converged when there is no conflict and no other pass would add a connection, also if some are
-   * missing, or when many passes have not helped.
+   * pass after the first rips and reroutes the nets in conflict, at a higher price. If that does not help, or if a
+   * connection has no way past the fixed copper, all nets are routed anew on a lattice of half the pitch, as long as
+   * there is one. Connections that still have no way then get long necks at the pads that are cut off. The best result
+   * stays. It has converged when there is no conflict and no other pass would add a connection, also if some are
+   * missing, or when many passes on the finest lattice have not helped.
    * If there still are conflicts when it stops, it rips connections until there are none.
    * Rejects with a `DOMException` named `AbortError` if the signal is aborted.
    */
@@ -245,7 +245,8 @@ export function createRouteSession(
         if (hasAccess && blocked < open.blocked) open = { lattice, blocked };
         ripConflicts();
         if (best === null || countMissing() <= best.missing) best = { lattice, longNecks, nets: [...routed.values()], missing: countMissing() };
-        const goesOn = outcome === 'missing' || (outcome === 'stuck' && isFirst);
+        // A channel that just fits a wire can be too narrow for one lattice and open on the next.
+        const goesOn = outcome === 'missing' || (outcome === 'stuck' && finer !== null && !isLast);
         // Without another pass to make, this saves the maps.
         if (goesOn && passes < maxPasses) {
           isLast = finer === null;
@@ -291,11 +292,11 @@ export function createRouteSession(
 }
 
 /**
- * For how many passes the number of conflicts may stay at its lowest before the router tries the finer lattice, or gives
- * up on a board that cannot be completed.
+ * For how many passes the number of conflicts may stay at its lowest before the router leaves the first lattice for a
+ * finer one, or gives up on a board that cannot be completed.
  */
 const PATIENCE = 8;
-/** The same before it gives up on a board that may be completed, if it has tried the finer lattice. */
+/** The same on every other lattice, for a board that may be completed. */
 const LAST_PATIENCE = 30;
 
 const isOver = (clock: Clock, timeLimitMs: number | null): boolean => timeLimitMs !== null && clock.elapsedMs() >= timeLimitMs;
