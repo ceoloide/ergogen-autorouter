@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { autoroute, verifyDsn, verifySes } from '../../src/index.js';
 import type { Board, Via, Wire, Wiring } from '../../src/model/board.js';
 import { loadBoard } from '../../src/model/load.js';
-import { viaPlaneLayers } from '../../src/router/planes.js';
+import { planeContains, viaPlaneLayers } from '../../src/router/planes.js';
 import { parseSes } from '../../src/ses/parse.js';
 import { readFixture } from '../helpers/fixtures.js';
 
@@ -66,6 +66,17 @@ describe('from DSN to SES', () => {
     const { wires, vias } = of('GND');
     expect([layersOf(board, wires), vias.length]).toEqual([new Set(['B.Cu']), 1]);
     expect(viaPlaneLayers(board, vias[0]?.net ?? -1, vias[0]?.at ?? { x: 0, y: 0 }, 3000)).toEqual([0, 1]);
+  });
+
+  it('ends with a via beside a plane on the layer of the wire, if no wire can reach into it', async () => {
+    // Net A crosses the plane, and the wires of GND are too wide to get in beside it.
+    const dsn = fixture('strip-plane');
+    const { board, of } = await routeClean(dsn);
+    expect(of('GND').vias).toHaveLength(2);
+    expect(planeContains(board, of('GND').vias[0]?.net ?? -1, 0, of('GND').vias[0]?.at ?? { x: 0, y: 0 })).toBe(false);
+    // With g1 in a plane of its own that ends 50 um before the other, its via has its centre in one and touches the other.
+    const twoPlanes = dsn.replace('(via Via)', '(plane GND (polygon F.Cu 0  500 -500  5500 -500  5500 -7500  500 -7500  500 -500)) (via Via)');
+    expect((await routeClean(twoPlanes)).of('GND').vias).toHaveLength(2);
   });
 
   it('leads other nets through the planes on routable layers', async () => {

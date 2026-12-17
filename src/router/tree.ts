@@ -104,7 +104,8 @@ export function* growTree(
   let parts = all.filter(({ endpoints, planes }) => endpoints.length > 0 || planes.length > 0);
   const leftOut = all.filter((part) => !parts.includes(part));
   const cutOff = leftOut.flatMap(({ pads }) => pads);
-  let missing = leftOut.length;
+  // The first part with a pad needs no connection. It can be one that is left out.
+  let missing = Math.max(0, leftOut.length - (parts.some(({ pads }) => pads.length > 0) ? 0 : 1));
 
   for (;;) {
     const [first, ...rest] = parts.filter(({ pads }) => pads.length > 0);

@@ -141,4 +141,16 @@ describe('a tree', () => {
     expect(endpointsOf(narrow, padNamed(narrow.board, 'a1').id)).toEqual([]);
     expect(grow(narrow, 'A')).toEqual([]);
   });
+
+  it('misses one connection between two pads, if one of them has no access or neither has', () => {
+    const one = readFixture('router/access/too-narrow.dsn');
+    const neither = one.replace('(pin Round a2 6500 -4500)', '(pin Finger a2 5051 -2000) (pin Finger x1 4751 -2000) (pin Finger x2 5351 -2000)');
+    for (const [dsn, withoutAccess] of [[one, ['a1']], [neither, ['a1', 'a2']]] as const) {
+      const context = contextOf(dsn);
+      const { value, done } = growTree(context, fixedEndpoints(context), connectivityOf(context, 'A')).next();
+      if (done !== true) throw new Error('there must be no search');
+      expect(value.missing).toBe(unroutedWith(context, 'A', []));
+      expect(value.cutOff.map((pad) => context.board.pads[pad]?.pin)).toEqual(withoutAccess);
+    }
+  });
 });

@@ -324,6 +324,26 @@ describe('cleaning', () => {
     expect(verifyBoard(planeFrom(-3300.1), drop).unrouted).toBe(verifyBoard(planeFrom(-3300.1), EMPTY_WIRING).unrouted);
   });
 
+  it('keeps a via that touches a plane on the layer of its wire, but not one that has nothing else to join', () => {
+    // Planes on the front, each from one x to another. The via at 2000 just touches one that starts at 2300.
+    const planeFrom = (...xs: readonly (readonly [number, number])[]): Board => ({
+      ...board,
+      planes: xs.map(([left, right]) => ({
+        net,
+        layer: 0,
+        shape: { radius: 0, skeleton: { kind: 'region', inverted: false, rings: [{ points: [at(left, -2500), at(right, -2500), at(right, -8000), at(left, -8000)] }] } },
+      })),
+    });
+    const beside = planeFrom([2300, 5000]);
+    expect(clean(drop, beside)).toEqual(drop);
+    expect(verifyBoard(beside, drop).routerIntroduced).toEqual([]);
+    const alone = { wires: [], vias: drop.vias };
+    expect(clean(alone, beside)).toEqual(EMPTY_WIRING);
+    // In the plane, the wire needs no via. It does to get from there to another plane.
+    expect(clean(drop, planeFrom([1500, 5000]))).toEqual({ ...drop, vias: [] });
+    expect(clean(drop, planeFrom([1500, 2200], [2300, 5000]))).toEqual(drop);
+  });
+
   it('keeps a wire that ends in a plane on its layer, and a via between two planes', () => {
     const inner: Wiring = { wires: [...drop.wires, wire(2, at(2000, -3000), at(4000, -3000))], vias: drop.vias };
     const onBack: Board = { ...board, planes: board.planes.map((plane) => ({ ...plane, layer: 2 })) };

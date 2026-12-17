@@ -233,7 +233,7 @@ export function createRouteSession(
       if (maxPasses < 1) return 'passes';
       const order = netOrder(board, [...toRoute.keys()], seed);
       let best: Attempt | null = null;
-      /** The coarsest lattice on which the fewest connections have no way past the fixed copper. */
+      /** Of the lattices that nets were routed on, the coarsest with the fewest connections that have no way past the fixed copper. */
       let open = { lattice, blocked: Infinity };
       let isLast = false;
       for (;;) {
@@ -242,7 +242,7 @@ export function createRouteSession(
         const hasAccess = !isFirst || prepare().access.terminals.every(({ kind }) => kind !== 'none');
         const outcome = hasAccess ? await negotiate(order, isFirst, isLast) : 'missing';
         const blocked = countMissing();
-        if (blocked < open.blocked) open = { lattice, blocked };
+        if (hasAccess && blocked < open.blocked) open = { lattice, blocked };
         ripConflicts();
         if (best === null || countMissing() <= best.missing) best = { lattice, longNecks, nets: [...routed.values()], missing: countMissing() };
         const goesOn = outcome === 'missing' || (outcome === 'stuck' && isFirst);

@@ -78,6 +78,14 @@ describe('a run', () => {
     expect(necks[0]?.width).toBeLessThanOrEqual(8128 - 2 * 2540);
   });
 
+  it('makes the longer necks on a lattice where every pad has access', async () => {
+    const board = boardOf('long-neck-finer');
+    // At the usual pitch no node is in the channel to the other pad, so nothing is routed there.
+    const session = await routed(board);
+    const { unrouted, routerIntroduced } = verifyBoard(board, session.wiring());
+    expect([session.pitch, unrouted, routerIntroduced]).toEqual([pitchFor(12_540, 8), 0, []]);
+  });
+
   it('narrows the necks to pads side by side, so that two wide nets do not block each other', async () => {
     const board = boardOf('adjacent-necks');
     const session = await routed(board);
