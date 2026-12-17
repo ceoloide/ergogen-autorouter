@@ -42,7 +42,7 @@ function costOf(context: RouterContext, { net, steps, startEntry, endEntry }: Ro
   const wire = (layerSlot: number, column: number): number => occupancy.wire(profiles.wireOf(net), layerSlot, column);
   const entries = [startEntry, endEntry].reduce<number>((sum, id) => {
     const entry = id === null ? undefined : access.entries[id];
-    return entry === undefined ? sum : sum + cost.step(Math.round((10 * Math.sqrt(sqDist(entry.anchor, entry.end))) / lattice.pitch), occupancy.entry(entry.id), 0);
+    return entry === undefined ? sum : sum + cost.step(Math.ceil((10 * Math.sqrt(sqDist(entry.anchor, entry.end))) / lattice.pitch), occupancy.entry(entry.id), 0);
   }, 0);
   return steps.reduce((sum, { layerSlot, column }, index) => {
     const before = steps[index - 1];
@@ -253,6 +253,28 @@ it('takes 5 bytes per node of the window, of the 7 that are allowed', () => {
 /** Foreign copper at a price, like the one that negotiation uses. */
 const PRICED: CostModel = { via: 70, step: (base, occupancy) => base * (1 + 3 * occupancy) };
 
+it('gives every entry segment a base cost, however short, so that a price can be a multiple of it', () => {
+  // The pad is 15 um from a node, and the pitch is 406.5 um.
+  const context = contextOf(`(pcb short (resolution um 10) (unit um)
+    (structure (layer F (type signal)) (boundary (path pcb 0 0 0 12000 0 12000 12000 0 12000 0 0)) (via V) (rule (width 800) (clearance 800)))
+    (placement (component I (place J1 0 0 front 0)))
+    (library (image I (pin P 1 4080 4065) (pin P 2 8130 8130)) (padstack P (shape (circle F 20))) (padstack V (shape (circle F 800))))
+    (network (net A (pins J1-1 J1-2))) (wiring))`);
+  const { lattice, access } = context;
+  const short = access.entries.find(({ anchor, end }) => sqDist(anchor, end) === 150 ** 2);
+  if (short === undefined) throw new Error('the pad must have an entry segment of 15 um');
+  expect(lattice.pitch).toBe(4065);
+  const end: Endpoint = { kind: 'entry', entry: short.id };
+  const bases: number[] = [];
+  const request: SearchRequest = { net: short.net, sources: [end], targets: [{ kind: 'node', layerSlot: 0, column: short.column }], window: everywhere(context), maxExpansions: Infinity };
+  const step = (base: number): number => {
+    bases.push(base);
+    return base;
+  };
+  findPath(context, request, { via: 200, step });
+  expect(Math.min(...bases)).toBe(1);
+});
+
 /** The cost of the cheapest connection, by relaxing every step in the lattice until nothing changes. Infinity if there is none. */
 function cheapest(context: RouterContext, { net, sources, targets }: SearchRequest, cost: CostModel): number {
   const { profiles, lattice, maps, access, occupancy } = context;
@@ -265,7 +287,7 @@ function cheapest(context: RouterContext, { net, sources, targets }: SearchReque
       if (endpoint.kind === 'node') return { key: endpoint.layerSlot * nx * ny + endpoint.column, price: 0 };
       const entry = access.entries[endpoint.entry];
       if (entry === undefined) throw new Error('there must be such an entry segment');
-      const base = Math.round((10 * Math.sqrt(sqDist(entry.anchor, entry.end))) / lattice.pitch);
+      const base = Math.ceil((10 * Math.sqrt(sqDist(entry.anchor, entry.end))) / lattice.pitch);
       return { key: layers.indexOf(entry.layer) * nx * ny + entry.column, price: cost.step(base, occupancy.entry(entry.id), 0) };
     });
   const costs = new Array<number>(layers.length * nx * ny).fill(Infinity);

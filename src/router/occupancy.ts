@@ -150,14 +150,16 @@ interface Span {
 function collectSpans(rows: Map<number, Span[]>, { pitch, ix0, iy0, nx, ny }: Lattice, a: Point, b: Point, reach: number): void {
   const { skeleton } = capsule(a, b, 0);
   const [low, high] = a.y <= b.y ? [a, b] : [b, a];
+  const isLevel = low.y === high.y;
   const xAt = (y: number): number => low.x + ((y - low.y) * (high.x - low.x)) / (high.y - low.y);
   const lastRow = Math.min(iy0 + ny - 1, lastNode(high.y + reach, pitch));
   for (let iy = Math.max(iy0, firstNode(low.y - reach, pitch)); iy <= lastRow; iy++) {
     const y = iy * pitch;
     const isNear = (ix: number): boolean => pointSkeletonDistance({ x: ix * pitch, y }, skeleton) < reach;
     // The point of the segment that is nearest to a near node is within `reach` of it along either axis.
-    const start = y - reach <= low.y ? low.x : xAt(y - reach);
-    const end = y + reach >= high.y ? high.x : xAt(y + reach);
+    // `xAt` has no value for a level segment, which rounding can put just out of reach of the first or the last row.
+    const start = isLevel || y - reach <= low.y ? low.x : xAt(y - reach);
+    const end = isLevel || y + reach >= high.y ? high.x : xAt(y + reach);
     let from = Math.max(ix0, firstNode(Math.min(start, end) - reach, pitch));
     let to = Math.min(ix0 + nx - 1, lastNode(Math.max(start, end) + reach, pitch));
     while (from <= to && !isNear(from)) from += 1;

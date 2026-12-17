@@ -227,6 +227,23 @@ function difference(actual: readonly number[], expected: readonly number[]): { i
   return index === undefined ? null : { index, actual: actual[index], expected: expected[index] };
 }
 
+it('counts every via of a net when rounding puts a row of nodes at the limit of the reach of one', () => {
+  // A via keeps others 12499.99999999996 units away, and these two are 25 rows of 500 units apart.
+  const context = contextOf(`(pcb limit (resolution um 10) (unit um)
+    (structure (layer F (type signal)) (layer B (type signal)) (boundary (path pcb 0 0 49000 8000 49000 8000 55000 0 55000 0 49000)) (via V) (rule (width 100) (clearance 96.6)))
+    (placement (component I (place J1 0 0 front 0)))
+    (library (image I (pin P 1 6500 50000) (pin P 2 6500 54000) (pin P 3 7500 50000) (pin P 4 7500 54000))
+      (padstack P (shape (circle F 400))) (padstack V (shape (circle F 1152.7)) (shape (circle B 1152.7))))
+    (network (net A (pins J1-1 J1-2)) (net B (pins J1-3 J1-4))) (wiring))`);
+  const { board, lattice, occupancy } = context;
+  expect(lattice.pitch).toBe(500);
+  const via = (ix: number, iy: number): PathStep[] => [0, 1].map((layerSlot) => ({ layerSlot, column: columnOf(lattice, ix, iy) }));
+  const net = routed(netNamed(board, 'A'), via(20, 1024), via(80, 1049));
+  occupancy.stamp(net);
+  expect(occupancy.via(0, columnOf(lattice, 80, 1049))).toBe(1);
+  expect(difference(counters(context), expectedCounters(context, [net]))).toBeNull();
+});
+
 describe('random nets on random boards', () => {
   const cases = STACKS.flatMap((stack, index) => [
     { name: stack.join('-'), stack, seed: 20261217 + index, maxLatticeNodes: 3000 * stack.length, runs: 3 },

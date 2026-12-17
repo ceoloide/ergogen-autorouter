@@ -230,8 +230,8 @@ function locate(endpoint: Endpoint, { lattice, access, occupancy }: RouterContex
   };
 }
 
-/** An entry segment costs what its length costs along an axis. */
-const entryBase = ({ anchor, end }: EntrySegment, { pitch }: Lattice): number => Math.round((ORTHOGONAL * Math.sqrt(sqDist(anchor, end))) / pitch);
+/** An entry segment costs what its length costs along an axis, rounded up, because a price may be a multiple of it. */
+const entryBase = ({ anchor, end }: EntrySegment, { pitch }: Lattice): number => Math.ceil((ORTHOGONAL * Math.sqrt(sqDist(anchor, end))) / pitch);
 
 /**
  * A lower bound on the cost from a place to the nearest target: the octile distance to the box around the targets
