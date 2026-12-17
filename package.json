@@ -13,6 +13,9 @@
       "import": "./dist/index.js"
     }
   },
+  "bin": {
+    "ergogen-autorouter": "./dist/cli/main.js"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -20,7 +23,8 @@
     "build": "tsc -p tsconfig.build.json && node scripts/check-dist.mjs",
     "typecheck": "tsc -p tsconfig.core.json && tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "bench": "node dist/cli/main.js bench"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
