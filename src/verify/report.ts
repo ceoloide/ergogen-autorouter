@@ -38,7 +38,7 @@ export interface VerifyReport {
   readonly unrouted: number;
   /** One entry per net, in net order. */
   readonly nets: readonly NetConnectivity[];
-  /** The violations that involve at least one item of origin `router`. */
+  /** The violations that involve at least one item of origin `router`, and `input-changed`. */
   readonly routerIntroduced: readonly Violation[];
   readonly preExisting: readonly Violation[];
 }

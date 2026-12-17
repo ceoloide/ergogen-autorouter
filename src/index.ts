@@ -1,4 +1,4 @@
-export { verifyDsn } from './api.js';
+export { verifyDsn, verifySes } from './api.js';
 export { type Diagnostic, DsnParseError } from './dsn/diagnostics.js';
 export type { DsnDocument } from './dsn/document.js';
 export { parseDsn } from './dsn/parse.js';
