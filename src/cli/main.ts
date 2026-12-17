@@ -8,6 +8,7 @@ const USAGE = `usage:
   ergogen-autorouter bench manifest [--check] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench parse --pcbench-dir <dir> --ergogen-bench-dir <dir>
   ergogen-autorouter bench calibrate [--write-ledger] --pcbench-dir <dir> --baseline <json>
+  ergogen-autorouter bench access [--set <name>] --pcbench-dir <dir>
 bench flags:
   --pcbench-dir <dir> (env PCBENCH_DIR)  --ergogen-bench-dir <dir> (env ERGOGEN_BENCH_DIR)
   --baseline <json> (env PCBENCH_BASELINE_JSON)
