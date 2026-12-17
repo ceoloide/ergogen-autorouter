@@ -14,7 +14,7 @@ import { buildProfiles } from './profiles.js';
 import { type RoutedConnection, type RoutedNet, copperOf, toWiring } from './routed.js';
 import { type CostModel, searchPath } from './search.js';
 import { buildStaticMaps } from './static-maps.js';
-import { type TreeSearch, growTree, padEndpoints } from './tree.js';
+import { type TreeSearch, fixedEndpoints, growTree } from './tree.js';
 
 export interface RouteProgress {
   /** Building the maps of the board, routing, or checking the result. */
@@ -174,7 +174,7 @@ export function createRouteSession(
     /** Makes passes on the lattice in use. Returns why it stopped, or null if other passes there seem to be no use. */
     const negotiate = async (order: readonly NetId[], isLastLattice: boolean): Promise<StoppedBy | null> => {
       const context = prepare();
-      const endpoints = padEndpoints(context);
+      const endpoints = fixedEndpoints(context);
       let [fewest, fewestAt] = [Infinity, 0];
       for (let pass = 1; ; pass++) {
         if (passes >= maxPasses) return 'passes';

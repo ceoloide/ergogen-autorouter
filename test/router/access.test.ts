@@ -328,7 +328,8 @@ describe('random boards', () => {
   it('have every legal node inside a pad as an on-net node, and entry segments only without one', () => {
     let count = 0;
     for (const { board, profiles, lattice, maps, access } of boards(20261217, 12)) {
-      const keys = new Set(access.onNet.map(({ net, layerSlot, column, item }) => `${net} ${layerSlot} ${column} ${item.kind} ${item.index}`));
+      const inPads = access.onNet.filter(({ item }) => item.kind === 'pad');
+      const keys = new Set(inPads.map(({ net, layerSlot, column, item }) => `${net} ${layerSlot} ${column} ${item.kind} ${item.index}`));
       const expected = new Set<string>();
       const active = board.pads.filter(({ net }) => net !== null && profiles.wireOf(net) >= 0);
       for (const pad of active) {
@@ -341,9 +342,9 @@ describe('random boards', () => {
         });
       }
       expect(keys).toEqual(expected);
-      expect(access.onNet).toHaveLength(keys.size);
+      expect(inPads).toHaveLength(keys.size);
       expect(access.terminals.map(({ pad }) => pad)).toEqual(active.map(({ id }) => id));
-      const onLayer = new Set(access.onNet.map(({ item, layerSlot }) => `${item.index} ${lattice.layers[layerSlot]}`));
+      const onLayer = new Set(inPads.map(({ item, layerSlot }) => `${item.index} ${lattice.layers[layerSlot]}`));
       expect(access.entries.filter(({ pad, layer }) => onLayer.has(`${pad} ${layer}`))).toEqual([]);
       count += keys.size;
     }
@@ -362,6 +363,11 @@ describe('random boards', () => {
         ...board.holes.filter(({ exemptNet }) => exemptNet !== net).map(({ shape }) => ({ shape, keepAway: 3000 + GUARD })),
         ...board.ruleAreas.filter((area) => area.enforced && area.layer === layer && area.blocks !== 'vias').map(({ shape }) => ({ shape, keepAway: GUARD })),
       ];
+      /** The pads and the input wiring of the net, but for one pad. */
+      const otherCopper = (net: NetId, pad: number, layer: number): Shape[] =>
+        copperItems(board, EMPTY_WIRING)
+          .filter(({ ref }) => ref.net === net && !(ref.kind === 'pad' && ref.index === pad))
+          .flatMap(({ copper }) => copper.filter((piece) => piece.layer === layer).map(({ shape }) => shape));
       const isClear = (net: NetId, layer: number, wire: Shape): boolean => foreignOf(net, layer).every(({ shape, keepAway }) => gap(wire, shape) >= keepAway - EPS);
       const anchorKinds = new Map<string, string>();
       access.entries.forEach((entry, index) => {
@@ -377,8 +383,7 @@ describe('random boards', () => {
 
         const isLegal = wireLegal(maps, net, profiles.wireOf(net), lattice.layers.indexOf(layer), column);
         expect(endsIn).toBe(isLegal ? 'node' : 'own-copper');
-        const others = board.pads.filter((other) => other.net === net && other.id !== pad);
-        if (!isLegal) expect(others.some((other) => isIn(copperOn(other, layer), end))).toBe(true);
+        if (!isLegal) expect(isIn(otherCopper(net, pad, layer), end)).toBe(true);
 
         const fits = (w: number): boolean => isClear(net, layer, capsule(anchor, end, w / 2));
         expect(width).toBeGreaterThanOrEqual(rules.minNeckWidth(net));
@@ -395,15 +400,15 @@ describe('random boards', () => {
         const net = pad?.net ?? -1;
         lattice.layers.forEach((layer, slot) => {
           const copper = pad === undefined ? [] : copperOn(pad, layer);
-          if (pad === undefined || !isIn(copper, pad.center) || access.onNet.some(({ item, layerSlot }) => item.index === id && layerSlot === slot)) return;
+          if (pad === undefined || !isIn(copper, pad.center) || access.onNet.some(({ item, layerSlot }) => item.kind === 'pad' && item.index === id && layerSlot === slot)) return;
           const clearance = rules.required({ kind: 'wire', net }, { kind: 'wire', net });
           const reach = circumradius(copper, pad.center) + rules.wireWidth(net) / 2 + clearance + GUARD + 3 * lattice.pitch;
-          const ownPads = board.pads.filter((other) => other.net === net && other.id !== id).flatMap((other) => copperOn(other, layer));
+          const others = otherCopper(net, id, layer);
           const expected = Array.from({ length: lattice.nx * lattice.ny }, (_, column) => column).filter((column) => {
             const end = pointOf(lattice, column);
             const distance = Math.sqrt(sqDist(pad.center, end));
             if (distance > reach || distance === 0) return false;
-            if (!wireLegal(maps, net, profiles.wireOf(net), slot, column) && !isIn(ownPads, end)) return false;
+            if (!wireLegal(maps, net, profiles.wireOf(net), slot, column) && !isIn(others, end)) return false;
             return isClear(net, layer, capsule(pad.center, end, rules.minNeckWidth(net) / 2));
           });
           const actual = access.entries.filter((entry) => entry.pad === id && entry.layer === layer && entry.anchorKind === 'center').map(({ column }) => column);

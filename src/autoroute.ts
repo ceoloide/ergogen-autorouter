@@ -7,9 +7,11 @@ import { UNITS_PER_UM } from './model/unsupported.js';
 import { startClock } from './router/clock.js';
 import { DEFAULT_SEED } from './router/net-order.js';
 import { type RouteProgress, createRouteSession } from './router/route.js';
+import { parseSes } from './ses/parse.js';
 import { writeSes } from './ses/write.js';
 import { netConnectivity } from './verify/connectivity.js';
 import type { ItemRef, VerifyReport, Violation } from './verify/report.js';
+import { inputViolation } from './verify/structure.js';
 import { verifyBoard } from './verify/verify.js';
 
 export interface AutorouteOptions extends RuleOptions {
@@ -47,7 +49,8 @@ const DEFAULT_EFFORT_LIMIT = 400e6;
 const DEFAULT_MAX_LATTICE_NODES = 24e6;
 
 /**
- * Routes the board of a DSN and returns the routing as an SES. The result depends only on the arguments, unless
+ * Routes the board of a DSN and returns the routing as an SES. The wires and vias of the DSN stay as they are, whatever
+ * their type, and new wires may start and end in them. The result depends only on the arguments, unless
  * `stoppedBy` is `time`. It has no violation that the router introduced: connections with one are removed, and are
  * then missing from the result.
  *
@@ -80,14 +83,22 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
     report = verifyBoard(board, wiring, options);
   }
 
+  const ses = writeSes(board, wiring);
+  assertInputEchoed(board, ses);
   return {
-    ses: writeSes(board, wiring),
+    ses,
     status: report.unrouted === 0 ? 'complete' : 'partial',
     stoppedBy,
     report,
     diagnostics: [...warnings, ...session.diagnostics, ...illegal],
     stats: { passes, expansions, pitchNm: session.pitch * UNIT_NM },
   };
+}
+
+/** The input wiring is fixed, so a result without all of it, unchanged, must not leave the router. */
+function assertInputEchoed(board: Board, ses: string): void {
+  const echoed = parseSes(ses, board).content?.echoed;
+  if (echoed === undefined || inputViolation(board, echoed) !== undefined) throw new Error('the SES does not hold the wiring of the DSN unchanged');
 }
 
 type RouterItem = ItemRef & { readonly kind: 'wire' | 'via' };

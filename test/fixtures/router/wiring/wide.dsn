@@ -1,0 +1,36 @@
+(pcb wide.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  20000 0  20000 -12000  0 -12000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front a1 10000 -1000)
+      (pin Front a2 10000 -11000)
+      (pin Front a3 17000 -9000)
+      (pin Front b1 3000 -6000)
+      (pin Front b2 17000 -6000)
+    )
+    (padstack Front (shape (rect F.Cu -500 -400 500 400)) (attach off))
+    (padstack Back (shape (rect B.Cu -500 -400 500 400)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2 J1-a3))
+    (net B (pins J1-b1 J1-b2))
+  )
+  (wiring
+    (wire (path F.Cu 250  10000 -1000  10000 -11000)(net A))
+    (wire (path F.Cu 250  10000 -1000  10000 -200)(net A)(type fix))
+    (wire (path F.Cu 250  10000 -11000  10000 -11800)(net A)(type fix))
+  )
+)

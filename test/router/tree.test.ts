@@ -4,7 +4,7 @@ import type { RouterContext } from '../../src/router/context.js';
 import { pointOf } from '../../src/router/lattice.js';
 import { type RoutedConnection, toWiring } from '../../src/router/routed.js';
 import { type Endpoint, HARD_BLOCK, findPath } from '../../src/router/search.js';
-import { type TreeSearch, growTree, padEndpoints } from '../../src/router/tree.js';
+import { type TreeSearch, fixedEndpoints, growTree } from '../../src/router/tree.js';
 import { netConnectivity } from '../../src/verify/connectivity.js';
 import { contextOf, endpointsOf, netNamed, padNamed } from '../fixtures/router/search/boards.js';
 import { readFixture } from '../helpers/fixtures.js';
@@ -29,7 +29,7 @@ const connectivityOf = ({ board }: RouterContext, name: string): NetConnectivity
 
 /** Grows the tree of a net, and returns every search with its result. */
 function grow(context: RouterContext, name: string): Made[] {
-  const growth = growTree(context, padEndpoints(context), connectivityOf(context, name));
+  const growth = growTree(context, fixedEndpoints(context), connectivityOf(context, name));
   const made: Made[] = [];
   for (let next = growth.next(); !next.done; ) {
     const { connection } = findPath(context, { ...next.value, maxExpansions: Infinity }, HARD_BLOCK);
@@ -57,10 +57,10 @@ const unroutedWith = (context: RouterContext, name: string, connections: readonl
 describe('the endpoints of the pads', () => {
   it.each(['router/route/tree', 'router/route/fine-pitch', 'router/access/own-copper', 'router/access/blocked-center'])('are the on-net nodes and the entry segments: %s', (name) => {
     const context = contextOf(readFixture(`${name}.dsn`));
-    const endpoints = padEndpoints(context);
-    expect(endpoints).toHaveLength(context.board.pads.length);
-    expect(endpoints.flat().length).toBeGreaterThan(0);
-    expect(endpoints.map(keysOf)).toEqual(context.board.pads.map(({ id }) => keysOf(endpointsOf(context, id))));
+    const endpoints = fixedEndpoints(context);
+    expect(endpoints.pad).toHaveLength(context.board.pads.length);
+    expect(endpoints.pad.flat().length).toBeGreaterThan(0);
+    expect(endpoints.pad.map(keysOf)).toEqual(context.board.pads.map(({ id }) => keysOf(endpointsOf(context, id))));
   });
 });
 

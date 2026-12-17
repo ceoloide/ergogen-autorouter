@@ -192,9 +192,19 @@ describe('bench route', { timeout: 60_000 }, () => {
     ['a board outside the set', ['--set', 'tier-a', '--board', 'other'], 'there is no board "other" in the set "tier-a"'],
     ['no run', ['--ergogen-set', 'all', '--repeat', '0'], '--repeat must be at least 1'],
     ['a fraction above 1', ['--ergogen-set', 'all', '--min-clean', '60'], '--min-clean must be from 0 to 1'],
+    ['a fraction above 1 that --report-only would not use', ['--ergogen-set', 'all', '--min-clean', '60', '--report-only'], '--min-clean must be from 0 to 1'],
   ])('exits with 2 for %s', (_case, args, message) => {
     const { status, stderr } = bench(['--pcbench-dir', 'pcbench', '--ergogen-bench-dir', 'ergogen', ...args]);
     expect(status).toBe(2);
     expect(stderr).toContain(message);
+  });
+
+  it.each([['', []], [' with --report-only', ['--report-only']]])('exits with 2 if the selection has no board%s', (_case, flags) => {
+    compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: [{ board_id: 'wired', priority: 'another' }] }));
+    writeManifest([board('other', 'B')]);
+    for (const { status, stdout, stderr } of [ergogen('--ergogen-set', 'required', ...flags), pcbench(flags)]) {
+      expect([status, stdout]).toEqual([2, '']);
+      expect(stderr).toContain('no board is selected');
+    }
   });
 });

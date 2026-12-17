@@ -1,6 +1,7 @@
 import { contains } from '../geom/distance.js';
 import { type Point, sqDist } from '../geom/point.js';
 import type { NetConnectivity } from '../model/board.js';
+import { type OnNetNode, fixedCopper } from './access.js';
 import type { RouterContext } from './context.js';
 import { type Lattice, pointOf } from './lattice.js';
 import type { RoutedConnection } from './routed.js';
@@ -14,31 +15,28 @@ type Window = SearchRequest['window'];
 /** A connected part of a net. */
 interface Part {
   readonly pads: number;
-  /** Where a path may meet the part: at its pads and at every node of its connections. */
+  /** Where a path may meet the part: at its pads, in its input wiring, and at every node of its connections. */
   readonly endpoints: readonly Endpoint[];
-  /** The pad centres and the nodes of the connections. */
+  /** The pad centres, and the nodes in the input wiring and of the connections. */
   readonly points: readonly Point[];
 }
 
 /** The room around the gap between two parts in the windows to search first, in nodes. */
 const WINDOW_MARGINS: readonly number[] = [20, 80];
 
-/** Every way to end a wire at each pad, by pad. */
-export type PadEndpoints = readonly (readonly Endpoint[])[];
+/** Every way to end a wire in each item of fixed copper, by its kind and index. */
+export type FixedEndpoints = Readonly<Record<OnNetNode['item']['kind'], readonly (readonly Endpoint[])[]>>;
 
-export function padEndpoints({ board, lattice, access }: RouterContext): PadEndpoints {
-  const endpoints = board.pads.map((): Endpoint[] => []);
-  for (const { item, layerSlot, column } of access.onNet) {
-    if (item.kind === 'pad') endpoints[item.index]?.push({ kind: 'node', layerSlot, column });
-  }
+export function fixedEndpoints({ board, lattice, access }: RouterContext): FixedEndpoints {
+  const noneOf = (items: readonly unknown[]): Endpoint[][] => items.map(() => []);
+  const endpoints = { pad: noneOf(board.pads), 'input-wire': noneOf(board.wiring.wires), 'input-via': noneOf(board.wiring.vias), plane: noneOf(board.planes) };
+  for (const { item, layerSlot, column } of access.onNet) endpoints[item.kind][item.index]?.push({ kind: 'node', layerSlot, column });
   for (const { id, pad, net, layer, column, end, endsIn } of access.entries) {
-    endpoints[pad]?.push({ kind: 'entry', entry: id });
+    endpoints.pad[pad]?.push({ kind: 'entry', entry: id });
     if (endsIn === 'node') continue;
-    // No wire may be at the end, so it is not an on-net node of the pads around it, but the segment may meet them there.
-    for (const other of board.nets[net]?.pads ?? []) {
-      if (other === pad || !board.pads[other]?.copper.some((piece) => piece.layer === layer && contains(piece.shape, end))) continue;
-      endpoints[other]?.push({ kind: 'node', layerSlot: lattice.layers.indexOf(layer), column });
-    }
+    // No wire may be at the end, so it is not an on-net node of the copper around it, but the segment may meet it there.
+    const around = fixedCopper(board, net, layer).filter(({ item, shape }) => !(item.kind === 'pad' && item.index === pad) && contains(shape, end));
+    for (const { item } of around) endpoints[item.kind][item.index]?.push({ kind: 'node', layerSlot: lattice.layers.indexOf(layer), column });
   }
   return endpoints;
 }
@@ -48,24 +46,35 @@ export function padEndpoints({ board, lattice, access }: RouterContext): PadEndp
  * connection, or null if there is none. The connections that it was given are then the routed net.
  *
  * Every search starts from the part with the fewest pads and leads to the part nearest to it. A part that a
- * connection has joined to another is one part with it. If there is no path inside the window, the window widens. The
- * last window is the whole lattice, with all other parts as targets. If that fails as well, the part is left out,
- * because nothing that is routed later can bring it in reach: it would be in reach of that already.
+ * connection has joined to another is one part with it. Input wiring that no pad is joined to is not a part. If there
+ * is no path inside the window, the window widens. The last window is the whole lattice, with all other parts as
+ * targets. If that fails as well, the part is left out, because nothing that is routed later can bring it in reach: it
+ * would be in reach of that already.
  *
  * The first `skippedWindows` windows are left out. The last one never is.
  */
 export function* growTree(
   { board, lattice }: RouterContext,
-  endpointsOf: PadEndpoints,
+  endpointsOf: FixedEndpoints,
   { net, components }: NetConnectivity,
   skippedWindows = 0,
 ): Generator<TreeSearch, void, RoutedConnection | null> {
   let parts = components
-    .map(({ pads }): Part => ({
-      pads: pads.length,
-      endpoints: pads.flatMap((pad) => endpointsOf[pad] ?? []),
-      points: pads.flatMap((pad) => board.pads[pad]?.center ?? []),
-    }))
+    .filter(({ pads }) => pads.length > 0)
+    .map(({ pads, inputWires, inputVias }): Part => {
+      const inWiring = [
+        ...inputWires.flatMap((wire) => endpointsOf['input-wire'][wire] ?? []),
+        ...inputVias.flatMap((via) => endpointsOf['input-via'][via] ?? []),
+      ];
+      return {
+        pads: pads.length,
+        endpoints: [...pads.flatMap((pad) => endpointsOf.pad[pad] ?? []), ...inWiring],
+        points: [
+          ...pads.flatMap((pad) => board.pads[pad]?.center ?? []),
+          ...inWiring.flatMap((endpoint) => (endpoint.kind === 'node' ? [pointOf(lattice, endpoint.column)] : [])),
+        ],
+      };
+    })
     .filter(({ endpoints }) => endpoints.length > 0);
 
   for (;;) {
