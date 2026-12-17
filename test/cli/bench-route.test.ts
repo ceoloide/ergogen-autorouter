@@ -1,0 +1,200 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ManifestBoard } from '../../src/cli/bench/manifest.js';
+import type { ParityLedger } from '../../src/cli/bench/route.js';
+import { autoroute, verifySes } from '../../src/index.js';
+import { readFixture } from '../helpers/fixtures.js';
+import { CompiledPackage } from './compile.js';
+
+it('the committed ledger is empty: each entry needs the operator', () => {
+  const ledger = JSON.parse(readFileSync(new URL('../../bench/parity-ledger.json', import.meta.url), 'utf8')) as ParityLedger;
+  expect(ledger).toEqual({ schemaVersion: 1, entries: [] });
+});
+
+/**
+ * Stands in for `autoroute` in the child processes. It appends the options of each call to `calls.txt`, and does
+ * what the variable FAULT says.
+ */
+const FAULTY_AUTOROUTE = `
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { autoroute as original } from './original.js';
+export async function autoroute(dsn, options) {
+  appendFileSync('calls.txt', JSON.stringify(options) + '\\n');
+  const result = await original(dsn, options);
+  switch (process.env.FAULT) {
+    case 'hang': for (;;);
+    case 'short': return { ...result, ses: result.ses.replace(/\\(net A/, '(net A (wire (path F.Cu 2000 50000 -10000 50000 -90000))') };
+    case 'diagnostic': return { ...result, diagnostics: [{ severity: 'warning', code: 'internal-legality', message: 'a test' }] };
+    case 'difference':
+      try { writeFileSync('first', '', { flag: 'wx' }); } catch { return { ...result, ses: result.ses + '\\n' }; }
+  }
+  return result;
+}`;
+
+describe('bench route', { timeout: 60_000 }, () => {
+  const CROSSING = readFixture('router/search/crossing.dsn');
+  const board = (id: string, tier: ManifestBoard['tier']): ManifestBoard => ({
+    id,
+    tier,
+    canary: false,
+    sha256: '',
+    dsnLayers: 2,
+    planeCount: 0,
+    baselineClean: true,
+    timeoutSeconds: 60,
+    deferred: false,
+  });
+  const writeManifest = (boards: readonly ManifestBoard[]): void =>
+    void compiled.write('bench/pcbench-manifest.json', JSON.stringify({ schemaVersion: 1, baselineVersion: '2.6.0', boards }));
+  const writeLedger = (entries: ParityLedger['entries']): void => void compiled.write('bench/parity-ledger.json', JSON.stringify({ schemaVersion: 1, entries }));
+
+  let compiled: CompiledPackage;
+  const bench = (args: readonly string[], fault = '') => compiled.run(['bench', 'route', ...args], { FAULT: fault });
+  const pcbench = (args: readonly string[] = [], fault?: string) => bench(['--pcbench-dir', 'pcbench', '--set', 'a-2l-noplane', ...args], fault);
+  const ergogen = (...args: string[]) => bench(['--ergogen-bench-dir', 'ergogen', ...args]);
+  const summary = (name: string): { boards: Record<string, unknown>[] } => JSON.parse(compiled.read(`bench-out/${name}.json`)) as { boards: Record<string, unknown>[] };
+  const calls = (): unknown[] =>
+    compiled
+      .read('calls.txt')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as unknown);
+
+  /** Of the three boards of the set, only `narrow` has a connection that cannot be routed. */
+  beforeEach(() => {
+    compiled = new CompiledPackage();
+    compiled.write('dist/original.js', compiled.read('dist/autoroute.js'));
+    compiled.write('dist/autoroute.js', FAULTY_AUTOROUTE);
+    writeManifest([board('crossing', 'A'), board('detour', 'A'), board('narrow', 'A'), board('other', 'B')]);
+    writeLedger([]);
+    for (const [id, name] of [['crossing', 'search/crossing'], ['detour', 'route/detour'], ['narrow', 'access/too-narrow'], ['other', 'search/crossing']]) {
+      compiled.write(`pcbench/${id}/unrouted.dsn`, readFixture(`router/${name}.dsn`));
+    }
+    const entries = [['wired', 'required-goal'], ['example', 'ergogen-corpus']].map(([board_id, priority]) => ({ board_id, priority }));
+    compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: entries }));
+    compiled.write('ergogen/boards/wired/board.json', JSON.stringify({ rule_profile: { edge_clearance_um: 500, hole_clearance_um: 280 } }));
+    compiled.write('ergogen/boards/example/board.json', '{}');
+    for (const { board_id } of entries) compiled.write(`ergogen/boards/${board_id}/unrouted.dsn`, CROSSING);
+  });
+
+  afterEach(() => {
+    compiled.remove();
+  });
+
+  it('misses the gate if a board of the set is not clean', () => {
+    const { status, stdout, stderr } = pcbench();
+    expect({ status, stderr }).toEqual({ status: 1, stderr: '' });
+    expect(stdout.split('\n')).toEqual([
+      'NOT CLEAN narrow: partial, 1 unrouted',
+      'clean: 2 of 3 boards (66.7%), 1 needed, 0 excused by the ledger',
+      'router-introduced violations: 0, internal-legality diagnostics: 0, boards that differ between runs: 0 (1 runs each)',
+      'bench route: gate MISSED',
+      '',
+    ]);
+  });
+
+  it('writes the SES of each board, and a summary to compare it with', async () => {
+    pcbench();
+    const { ses } = await autoroute(CROSSING);
+    expect(compiled.read('bench-out/route/crossing.ses')).toBe(ses);
+    expect(verifySes(CROSSING, ses).unrouted).toBe(0);
+    expect(summary('route-a-2l-noplane').boards).toMatchObject([
+      { board: 'crossing', status: 'complete', clean: true, seconds: expect.any(Number), unrouted: 0, sha256: createHash('sha256').update(ses).digest('hex') },
+      { board: 'detour', status: 'complete', clean: true, unrouted: 0 },
+      { board: 'narrow', status: 'partial', clean: false, unrouted: 1, sha256: expect.stringMatching(/^[\da-f]{64}$/) },
+    ]);
+  });
+
+  it('sets no limit for the router, and takes the rules from the flags', () => {
+    pcbench(['--board', 'crossing']);
+    pcbench(['--board', 'crossing', '--edge-clearance', '300', '--hole-clearance', '250.5']);
+    expect(calls()).toEqual([{}, { edgeClearance: 300, holeClearance: 250.5 }]);
+  });
+
+  it.each([
+    [['--min-clean', '0.66'], 0],
+    [['--min-clean', '0.67'], 1],
+    [['--min-clean', '0'], 0],
+    [['--report-only'], 0],
+  ])('gates the fraction of clean boards with %s', (flags, status) => {
+    expect(pcbench(flags).status).toBe(status);
+  });
+
+  it('excuses a board in the ledger, but not with --report-only', () => {
+    writeLedger([{ board: 'crossing', reason: 'another board', approvedBy: 'a test' }]);
+    expect(pcbench().status).toBe(1);
+    writeLedger([{ board: 'narrow', reason: 'a test', approvedBy: 'a test' }]);
+    const { status, stdout } = pcbench();
+    expect(status).toBe(0);
+    expect(stdout).toContain('LEDGERED narrow: partial, 1 unrouted\n');
+    expect(stdout).toContain('clean: 2 of 3 boards (66.7%), 1 needed, 1 excused by the ledger\n');
+    expect(pcbench(['--report-only']).stdout).toContain('NOT CLEAN narrow: partial, 1 unrouted\n');
+  });
+
+  it.each([
+    ['short', 'ILLEGAL crossing: 8 router-introduced violations\n'],
+    ['diagnostic', 'ILLEGAL crossing: a test\n'],
+    ['difference', 'DIFFERS crossing: not every run wrote the same SES\n'],
+  ])('misses the gate at any setting for a %s', (fault, line) => {
+    writeLedger([{ board: 'crossing', reason: 'a test', approvedBy: 'a test' }]);
+    const args = ['--board', 'crossing', '--repeat', '2'];
+    expect(pcbench(args).status).toBe(0);
+    for (const relaxed of [[], ['--min-clean', '0'], ['--report-only']]) {
+      rmSync(join(compiled.root, 'first'), { force: true });
+      const { status, stdout } = pcbench([...args, ...relaxed], fault);
+      expect(status).toBe(1);
+      expect(stdout).toContain(line);
+      expect(stdout).toContain('clean: 0 of 1 boards');
+    }
+  });
+
+  it('ends a board at its time budget, and does not leave the SES of an earlier run', () => {
+    writeManifest([{ ...board('crossing', 'A'), timeoutSeconds: 2 }]);
+    expect(pcbench().status).toBe(0);
+    const { status, stdout } = pcbench([], 'hang');
+    expect(status).toBe(1);
+    expect(stdout).toContain('NOT CLEAN crossing: no result after 2 s\n');
+    expect(() => compiled.read('bench-out/route/crossing.ses')).toThrow('ENOENT');
+    expect(summary('route-a-2l-noplane').boards).toMatchObject([{ status: 'timeout', clean: false, unrouted: null, sha256: null }]);
+  });
+
+  it('counts a board that fails as not clean', () => {
+    compiled.write('pcbench/detour/unrouted.dsn', '(pcb');
+    const { status, stdout } = pcbench(['--board', 'detour']);
+    expect(status).toBe(1);
+    expect(stdout).toContain('NOT CLEAN detour: ');
+    expect(summary('route-a-2l-noplane').boards).toMatchObject([{ status: 'crash' }]);
+  });
+
+  it('routes the ergogen-bench boards of a priority with the rule profile of each', () => {
+    expect(ergogen('--ergogen-set', 'required').status).toBe(0);
+    expect(summary('route').boards).toMatchObject([{ board: 'wired', clean: true }]);
+    ergogen('--ergogen-set', 'secondary');
+    expect(summary('route').boards).toMatchObject([{ board: 'example', clean: true }]);
+    ergogen('--ergogen-set', 'all');
+    expect(summary('route').boards).toMatchObject([{ board: 'wired' }, { board: 'example' }]);
+    expect(calls().slice(0, 2)).toEqual([{ edgeClearance: 500, holeClearance: 280 }, {}]);
+  });
+
+  it('routes single ergogen-bench boards, with a flag in place of the rule profile', () => {
+    expect(ergogen('--board', 'wired', '--edge-clearance', '300').status).toBe(0);
+    expect(calls()).toEqual([{ edgeClearance: 300, holeClearance: 280 }]);
+  });
+
+  it.each([
+    ['no boards', [], 'route needs one of --set, --ergogen-set and --board'],
+    ['a set and single boards of ergogen-bench', ['--ergogen-set', 'all', '--board', 'wired'], 'route needs one of --set, --ergogen-set and --board'],
+    ['sets of both corpora', ['--set', 'tier-a', '--ergogen-set', 'all'], 'only one can be given'],
+    ['an unknown ergogen-bench set', ['--ergogen-set', 'some'], 'there is no ergogen-bench set "some"'],
+    ['an unknown ergogen-bench board', ['--board', 'crossing'], 'there is no board "crossing" in ergogen-bench'],
+    ['a board outside the set', ['--set', 'tier-a', '--board', 'other'], 'there is no board "other" in the set "tier-a"'],
+    ['no run', ['--ergogen-set', 'all', '--repeat', '0'], '--repeat must be at least 1'],
+    ['a fraction above 1', ['--ergogen-set', 'all', '--min-clean', '60'], '--min-clean must be from 0 to 1'],
+  ])('exits with 2 for %s', (_case, args, message) => {
+    const { status, stderr } = bench(['--pcbench-dir', 'pcbench', '--ergogen-bench-dir', 'ergogen', ...args]);
+    expect(status).toBe(2);
+    expect(stderr).toContain(message);
+  });
+});

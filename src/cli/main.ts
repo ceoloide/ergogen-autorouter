@@ -1,21 +1,29 @@
 #!/usr/bin/env node
 import { UsageError } from './args.js';
 import { bench } from './bench/index.js';
+import { route } from './commands/route.js';
 import { verify } from './verify.js';
 
 const USAGE = `usage:
+  ergogen-autorouter route <in.dsn> -o <out.ses> [--seed <n>] [--max-passes <n>] [--effort-limit <n>] [--time-limit-ms <n>]
+                           [--edge-clearance <µm>] [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
   ergogen-autorouter verify <board.dsn> [<board.ses>] [--edge-clearance <µm>] [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
   ergogen-autorouter bench manifest [--check] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench parse --pcbench-dir <dir> --ergogen-bench-dir <dir>
   ergogen-autorouter bench calibrate [--write-ledger] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench access [--set <name>] --pcbench-dir <dir>
+  ergogen-autorouter bench route --set <name> --pcbench-dir <dir> [<bench route flags>]
+  ergogen-autorouter bench route (--ergogen-set required|secondary|all | --board <id> ...) --ergogen-bench-dir <dir> [<bench route flags>]
 bench flags:
   --pcbench-dir <dir> (env PCBENCH_DIR)  --ergogen-bench-dir <dir> (env ERGOGEN_BENCH_DIR)
   --baseline <json> (env PCBENCH_BASELINE_JSON)
   --set <name>  --board <id> (repeatable)  --jobs <n>  --out <dir> (default bench-out)
-exit codes: 0 clean or gate met, 1 not clean or gate missed, 2 usage or input error`;
+bench route flags:
+  --edge-clearance <µm>  --hole-clearance <µm>  --repeat <n>  --min-clean <0..1> (default 1)  --report-only
+exit codes: 0 complete, clean or gate met, 1 partial, not clean or gate missed, 2 usage or input error`;
 
 async function main([command, ...args]: readonly string[]): Promise<number> {
+  if (command === 'route') return route(args);
   if (command === 'verify') return verify(args);
   if (command === 'bench') return bench(args);
   throw new UsageError(command === undefined ? 'a command is needed' : `unknown command "${command}"`);

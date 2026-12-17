@@ -15,13 +15,15 @@ export interface BenchArgs {
   /** The boards to which `--board` restricts the run. Empty without it. */
   readonly boards: readonly string[];
   readonly jobs: number;
+  /** The output directory, which may not exist yet. */
+  readonly out: string;
 }
 
 export interface BenchResult {
   readonly gateMet: boolean;
   /** For the user. */
   readonly lines: readonly string[];
-  /** Written to the output directory as JSON. Holds nothing that depends on timing. */
+  /** Written to the output directory as JSON. Holds nothing that depends on timing, but for the seconds in that of `route`. */
   readonly summary: object;
 }
 

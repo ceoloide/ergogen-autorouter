@@ -1,0 +1,83 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { autoroute, verifySes } from '../../src/index.js';
+import { readFixture } from '../helpers/fixtures.js';
+import { CompiledPackage } from './compile.js';
+
+const CROSSING = readFixture('router/search/crossing.dsn');
+const NARROW = readFixture('router/access/too-narrow.dsn');
+
+let compiled: CompiledPackage;
+
+beforeAll(() => {
+  compiled = new CompiledPackage();
+  compiled.write('crossing.dsn', CROSSING);
+  compiled.write('narrow.dsn', NARROW);
+  compiled.write('tree.dsn', readFixture('router/route/tree.dsn'));
+  compiled.write('bad.dsn', '(pcb test');
+  compiled.write('unsupported.dsn', readFixture('dsn/dialect.dsn'));
+});
+
+afterAll(() => {
+  compiled.remove();
+});
+
+describe('route', { timeout: 30_000 }, () => {
+  it('writes a clean SES and exits with 0', () => {
+    const { status, stdout, stderr } = compiled.run(['route', 'crossing.dsn', '-o', 'crossing.ses']);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: '' });
+    expect(stdout).toMatch(/^complete, stopped by: converged\nunrouted connections: 0\nexpanded nodes: \d+\n$/);
+    const { unrouted, routerIntroduced } = verifySes(CROSSING, compiled.read('crossing.ses'));
+    expect({ unrouted, routerIntroduced }).toEqual({ unrouted: 0, routerIntroduced: [] });
+  });
+
+  it('writes what it has and exits with 1 when a connection is missing', () => {
+    const { status, stdout } = compiled.run(['route', 'narrow.dsn', '-o', 'narrow.ses']);
+    expect(status).toBe(1);
+    expect(stdout).toContain('partial, stopped by: converged\nunrouted connections: 1\n');
+    expect(verifySes(NARROW, compiled.read('narrow.ses')).unrouted).toBe(1);
+  });
+
+  it('prints the result without the SES with --json', async () => {
+    const { status, stdout } = compiled.run(['route', 'narrow.dsn', '-o', 'json.ses', '--json']);
+    expect(status).toBe(1);
+    const { ses, ...result } = await autoroute(NARROW);
+    expect(JSON.parse(stdout)).toEqual(result);
+    expect(compiled.read('json.ses')).toBe(ses);
+  });
+
+  it.each([
+    [['--max-passes', '0'], 'passes'],
+    [['--effort-limit', '2000'], 'effort'],
+    [['--time-limit-ms', '0'], 'time'],
+  ])('stops at the limit of %s', (flags, stoppedBy) => {
+    const { status, stdout } = compiled.run(['route', 'tree.dsn', '-o', 'limited.ses', ...flags]);
+    expect(status).toBe(1);
+    expect(stdout).toContain(`partial, stopped by: ${stoppedBy}\n`);
+  });
+
+  it.each([
+    ['tree.dsn', ['--seed', '2'], { seed: 2 }],
+    ['narrow.dsn', ['--min-neck-width', '99.6'], { minNeckWidth: 99.6 }],
+    ['crossing.dsn', ['--edge-clearance', '700', '--hole-clearance', '300'], { edgeClearance: 700, holeClearance: 300 }],
+  ])('routes %s with %s', async (file, flags, options) => {
+    compiled.run(['route', file, '--output', 'options.ses', ...flags]);
+    expect(compiled.read('options.ses')).toBe((await autoroute(compiled.read(file), options)).ses);
+  });
+
+  it.each([
+    ['no file', ['-o', 'x.ses'], 'UsageError'],
+    ['two files', ['crossing.dsn', 'tree.dsn', '-o', 'x.ses'], 'UsageError'],
+    ['no SES file', ['crossing.dsn'], 'UsageError'],
+    ['an unknown flag', ['crossing.dsn', '-o', 'x.ses', '--fast'], 'UsageError'],
+    ['a bad number', ['crossing.dsn', '-o', 'x.ses', '--max-passes', '1.5'], 'UsageError: --max-passes must be a whole number'],
+    ['a bad length', ['crossing.dsn', '-o', 'x.ses', '--edge-clearance', '1mm'], 'UsageError'],
+    ['a missing file', ['missing.dsn', '-o', 'x.ses'], 'ENOENT'],
+    ['a DSN that does not parse', ['bad.dsn', '-o', 'x.ses'], 'DsnParseError'],
+    ['an unsupported DSN', ['unsupported.dsn', '-o', 'x.ses'], 'UnsupportedBoardError'],
+  ])('exits with 2 for %s, without an SES', (_case, args, message) => {
+    const { status, stdout, stderr } = compiled.run(['route', ...args]);
+    expect({ status, stdout }).toEqual({ status: 2, stdout: '' });
+    expect(stderr).toContain(message);
+    expect(() => compiled.read('x.ses')).toThrow('ENOENT');
+  });
+});

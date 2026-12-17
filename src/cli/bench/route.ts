@@ -1,0 +1,200 @@
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { UsageError, countFlag, lengthFlag, textFlag } from '../args.js';
+import { type BenchArgs, type BenchCommand, corpusPath } from './command.js';
+import { openCorpusFile } from './corpus.js';
+import type { RouteResult } from './jobs/route.js';
+import { listAt, numberAt, objectAt, stringAt } from './json.js';
+import { type SetName, readManifest, selectSet } from './manifest.js';
+import { type BoardJob, type BoardOutcome, runJobs } from './runner.js';
+
+/** The boards that need not be clean. Each entry needs the operator. */
+export interface ParityLedger {
+  readonly schemaVersion: 1;
+  readonly entries: readonly { readonly board: string; readonly reason: string; readonly approvedBy: string }[];
+}
+
+const LEDGER_FILE = fileURLToPath(new URL('../../../bench/parity-ledger.json', import.meta.url));
+
+/** For a board of ergogen-bench, whose catalog has no time budget. */
+const ERGOGEN_TIMEOUT_SECONDS = 600;
+
+/** The sets of ergogen-bench, as priorities in its catalog. */
+const ERGOGEN_SETS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['required', ['required-goal']],
+  ['secondary', ['ergogen-corpus']],
+  ['all', ['required-goal', 'ergogen-corpus']],
+]);
+
+/** A board to route, and the rules for it in µm. */
+interface Selected extends Pick<BoardJob, 'board' | 'dsnPath' | 'timeoutSeconds'> {
+  readonly root: string;
+  readonly rules: { readonly edgeClearance?: number; readonly holeClearance?: number };
+}
+
+/** What all runs of one board came to. */
+interface BoardRecord {
+  readonly board: string;
+  /** Not `complete` if any run is not. */
+  readonly status: RouteResult['status'] | 'timeout' | 'crash';
+  readonly clean: boolean;
+  /** Of the slowest run. */
+  readonly seconds: number;
+  /** Of the first run that finished, like `expansions` and `sha256`. Null if none did. */
+  readonly unrouted: number | null;
+  readonly expansions: number | null;
+  readonly sha256: string | null;
+  /** The most of any run. */
+  readonly routerIntroduced: number;
+  /** The messages of all runs. */
+  readonly internalLegality: readonly string[];
+  /** Whether the runs that finished did not all write the same SES. */
+  readonly differs: boolean;
+  /** Why a run did not finish. */
+  readonly error?: string;
+}
+
+/** Routes each board in a process of its own and verifies the result. */
+export const routeCommand: BenchCommand = {
+  flags: {
+    'ergogen-set': { type: 'string' },
+    'edge-clearance': { type: 'string' },
+    'hole-clearance': { type: 'string' },
+    repeat: { type: 'string' },
+    'min-clean': { type: 'string' },
+    'report-only': { type: 'boolean' },
+  },
+  run: async (args) => {
+    const repeat = countFlag(args.flags, 'repeat') ?? 1;
+    if (repeat < 1) throw new UsageError('--repeat must be at least 1');
+    const reportOnly = args.flags['report-only'] === true;
+    const minClean = reportOnly ? 0 : minCleanFlag(args);
+    const selected = args.set === undefined ? selectErgogen(args) : selectPcbench(args, args.set);
+
+    const jobs = selected.flatMap((board) => Array.from({ length: repeat }, (_, run) => jobOf(board, args.out, run)));
+    for (const { args: { sesPath } } of jobs) {
+      mkdirSync(dirname(String(sesPath)), { recursive: true });
+      rmSync(String(sesPath), { force: true }); // A board that fails must not leave the SES of an earlier run.
+    }
+    const outcomes = await runJobs<RouteResult>(jobs, { jobs: args.jobs });
+    const boards = selected.map(({ board }, index) => recordOf(board, outcomes.slice(index * repeat, (index + 1) * repeat)));
+
+    const { entries } = JSON.parse(readFileSync(LEDGER_FILE, 'utf8')) as ParityLedger;
+    const ledgered = new Set(reportOnly ? [] : entries.map(({ board }) => board));
+    const gated = boards.filter(({ board, clean }) => clean || !ledgered.has(board));
+    // A quotient is the same float as the decimal of --min-clean if the two are equal.
+    const isEnough = gated.length === 0 || gated.filter(({ clean }) => clean).length / gated.length >= minClean;
+    const count = (what: (record: BoardRecord) => number): number => boards.reduce((sum, record) => sum + what(record), 0);
+    const clean = count((record) => Number(record.clean));
+    const illegal = [
+      count(({ routerIntroduced }) => routerIntroduced),
+      count(({ internalLegality }) => internalLegality.length),
+      count(({ differs }) => Number(differs)),
+    ] as const;
+    const figures = [
+      `clean: ${clean} of ${boards.length} boards (${((100 * clean) / boards.length).toFixed(1)}%), ${reportOnly ? 'not gated' : `${minClean} needed`}, ${boards.length - gated.length} excused by the ledger`,
+      `router-introduced violations: ${illegal[0]}, internal-legality diagnostics: ${illegal[1]}, boards that differ between runs: ${illegal[2]} (${repeat} runs each)`,
+    ];
+    return {
+      // Nothing excuses a result that is illegal or not deterministic.
+      gateMet: isEnough && illegal.every((found) => found === 0),
+      lines: [...boards.flatMap((record) => problemsOf(record, ledgered.has(record.board))), ...figures],
+      summary: { repeat, figures, boards },
+    };
+  },
+};
+
+function problemsOf({ board, status, unrouted, error, routerIntroduced, internalLegality, differs }: BoardRecord, isLedgered: boolean): string[] {
+  return [
+    ...(status === 'complete' ? [] : [`${isLedgered ? 'LEDGERED' : 'NOT CLEAN'} ${board}: ${error ?? `${status}, ${unrouted} unrouted`}`]),
+    ...(routerIntroduced === 0 ? [] : [`ILLEGAL ${board}: ${routerIntroduced} router-introduced violations`]),
+    ...internalLegality.map((message) => `ILLEGAL ${board}: ${message}`),
+    ...(differs ? [`DIFFERS ${board}: not every run wrote the same SES`] : []),
+  ];
+}
+
+function minCleanFlag({ flags }: BenchArgs): number {
+  const text = textFlag(flags, 'min-clean') ?? '1';
+  if (!/^(0(\.\d+)?|1(\.0+)?)$/.test(text)) throw new UsageError(`--min-clean must be from 0 to 1, not "${text}"`);
+  return Number(text);
+}
+
+function selectPcbench(args: BenchArgs, set: SetName): Selected[] {
+  if (args.flags['ergogen-set'] !== undefined) throw new UsageError('--set is of PCBench, and --ergogen-set of ergogen-bench: only one can be given');
+  const root = corpusPath(args, 'pcbench-dir');
+  const rules = rulesOf(args, {});
+  const boards = selectSet(readManifest(), set);
+  const unknown = args.boards.find((id) => !boards.some((board) => board.id === id));
+  if (unknown !== undefined) throw new UsageError(`there is no board "${unknown}" in the set "${set}"`);
+  return boards
+    .filter(({ id }) => args.boards.length === 0 || args.boards.includes(id))
+    .map(({ id, timeoutSeconds }) => ({ board: id, dsnPath: join(root, id, 'unrouted.dsn'), timeoutSeconds, root, rules }));
+}
+
+function selectErgogen(args: BenchArgs): Selected[] {
+  const set = textFlag(args.flags, 'ergogen-set');
+  if ((set === undefined) === (args.boards.length === 0)) throw new UsageError('route needs one of --set, --ergogen-set and --board');
+  const priorities = ERGOGEN_SETS.get(set ?? 'all');
+  if (priorities === undefined) throw new UsageError(`there is no ergogen-bench set "${set}", only ${[...ERGOGEN_SETS.keys()].join(', ')}`);
+
+  const root = corpusPath(args, 'ergogen-bench-dir');
+  const readJson = (...path: readonly string[]): unknown => JSON.parse(openCorpusFile([root], join(root, 'boards', ...path)));
+  const ids = listAt(readJson('catalog.json'), 'boards')
+    .filter((entry) => priorities.includes(stringAt(entry, 'priority')))
+    .map((entry) => stringAt(entry, 'board_id'));
+  const unknown = args.boards.find((id) => !ids.includes(id));
+  if (unknown !== undefined) throw new UsageError(`there is no board "${unknown}" in ergogen-bench`);
+  return ids
+    .filter((id) => args.boards.length === 0 || args.boards.includes(id))
+    .map((id) => ({
+      board: id,
+      dsnPath: join(root, 'boards', id, 'unrouted.dsn'),
+      timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
+      root,
+      rules: rulesOf(args, profileOf(readJson(id, 'board.json'))),
+    }));
+}
+
+/** The `rule_profile` of a `board.json`, which not every board has. */
+function profileOf(board: unknown): Selected['rules'] {
+  if (typeof board !== 'object' || board === null || !('rule_profile' in board)) return {};
+  const profile = objectAt(board, 'rule_profile');
+  return { edgeClearance: numberAt(profile, 'edge_clearance_um'), holeClearance: numberAt(profile, 'hole_clearance_um') };
+}
+
+/** The rules of the flags, and of the profile where there is no flag. */
+function rulesOf({ flags }: BenchArgs, profile: Selected['rules']): Selected['rules'] {
+  const edgeClearance = lengthFlag(flags, 'edge-clearance') ?? profile.edgeClearance;
+  const holeClearance = lengthFlag(flags, 'hole-clearance') ?? profile.holeClearance;
+  return { ...(edgeClearance === undefined ? {} : { edgeClearance }), ...(holeClearance === undefined ? {} : { holeClearance }) };
+}
+
+/** Runs after the first write to a directory of their own, so that a difference can be looked into. */
+function jobOf({ board, dsnPath, timeoutSeconds, root, rules }: Selected, out: string, run: number): BoardJob {
+  const sesPath = join(out, 'route', ...(run === 0 ? [] : [`repeat-${run + 1}`]), `${board}.ses`);
+  return { board, dsnPath, timeoutSeconds, job: 'route', args: { root, sesPath, ...rules } };
+}
+
+function recordOf(board: string, runs: readonly BoardOutcome<RouteResult>[]): BoardRecord {
+  const results = runs.flatMap(({ result }) => result ?? []);
+  const [first] = results;
+  const failed = runs.find(({ result }) => result === undefined);
+  const routerIntroduced = Math.max(0, ...results.map((result) => result.routerIntroduced));
+  const internalLegality = [...new Set(results.flatMap((result) => result.internalLegality))];
+  const differs = results.some(({ sha256 }) => sha256 !== first?.sha256);
+  const isComplete = failed === undefined && results.every(({ status, unrouted }) => status === 'complete' && unrouted === 0);
+  return {
+    board,
+    status: failed !== undefined ? (failed.status === 'timeout' ? 'timeout' : 'crash') : isComplete ? 'complete' : 'partial',
+    clean: isComplete && routerIntroduced === 0 && internalLegality.length === 0 && !differs,
+    seconds: Math.max(...runs.map(({ seconds }) => seconds)),
+    unrouted: first?.unrouted ?? null,
+    expansions: first?.expansions ?? null,
+    sha256: first?.sha256 ?? null,
+    routerIntroduced,
+    internalLegality,
+    differs,
+    ...(failed === undefined ? {} : { error: failed.error ?? '' }),
+  };
+}
