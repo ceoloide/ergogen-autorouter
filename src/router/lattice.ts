@@ -5,6 +5,8 @@ import { GUARD, MAX_COORD } from '../geom/units.js';
 import type { Board, LayerId } from '../model/board.js';
 import type { Profiles } from './profiles.js';
 
+export type Fineness = 4 | 8 | 16;
+
 /**
  * The nodes of the search. Node (ix, iy) sits at (ix * pitch, iy * pitch) on every routable layer, so the
  * lattice is anchored at the origin of the DSN. The nodes of one layer are numbered by column: see `columnOf`.
@@ -12,7 +14,7 @@ import type { Profiles } from './profiles.js';
 export interface Lattice {
   readonly pitch: number;
   /** Two wires of the finest class may run this many nodes apart. */
-  readonly k: 4 | 8;
+  readonly k: Fineness;
   readonly ix0: number;
   readonly iy0: number;
   readonly nx: number;
@@ -25,7 +27,7 @@ export interface Lattice {
 const MARGIN_TRACKS = 10;
 
 /** The smallest integer P with k * P >= rho(finest + GUARD, P). */
-export function pitchFor(finest: number, k: 4 | 8): number {
+export function pitchFor(finest: number, k: Fineness): number {
   return Math.ceil((finest + GUARD) / Math.sqrt(k * k - 0.5));
 }
 
@@ -42,7 +44,7 @@ export function rho(R: number, pitch: number): number {
  * nodes over all routable layers is at most `maxLatticeNodes`.
  * Throws `RangeError` if `maxLatticeNodes` does not allow one node per routable layer.
  */
-export function buildLattice(board: Board, profiles: Profiles, options: { k: 4 | 8; maxLatticeNodes: number }): Lattice {
+export function buildLattice(board: Board, profiles: Profiles, options: { k: Fineness; maxLatticeNodes: number }): Lattice {
   const { k, maxLatticeNodes } = options;
   const layers = board.layers.filter(({ routable }) => routable).map(({ id }) => id);
   if (!(maxLatticeNodes >= layers.length)) {

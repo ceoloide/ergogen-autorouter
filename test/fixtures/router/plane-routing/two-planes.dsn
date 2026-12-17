@@ -1,0 +1,33 @@
+(pcb two-planes.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  12000 0  12000 -8000  0 -8000  0 0))
+    (plane GND (polygon F.Cu 0  500 -500  7000 -500  7000 -7500  500 -7500  500 -500))
+    (plane GND (polygon B.Cu 0  5000 -500  11500 -500  11500 -7500  5000 -7500  5000 -500))
+    (keepout "" (polygon F.Cu 0  1000 -1000  3000 -1000  3000 -3000  1000 -3000  1000 -1000) (window (polygon F.Cu 0  1250 -1250  2750 -1250  2750 -2750  1250 -2750  1250 -1250)))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front g1 2000 -2000)
+      (pin Back g2 10000 -2000)
+      (pin Back g3 10000 -6000)
+    )
+    (padstack Front (shape (circle F.Cu 1000)) (attach off))
+    (padstack Back (shape (circle B.Cu 600)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net GND (pins J1-g1 J1-g2 J1-g3))
+  )
+  (wiring
+  )
+)

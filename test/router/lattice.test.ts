@@ -17,7 +17,7 @@ const boundary = (x0: number, y0: number, x1: number, y1: number): string =>
 
 const inside = (box: string, sections: Sections = {}): Board => buildClean(dsn({ ...PADS, structure: box, ...sections }));
 
-const lattice = (board: Board, maxLatticeNodes = Infinity, k: 4 | 8 = 4): Lattice =>
+const lattice = (board: Board, maxLatticeNodes = Infinity, k: Lattice['k'] = 4): Lattice =>
   buildLattice(board, buildProfiles(board, resolveRules(board)), { k, maxLatticeNodes });
 
 const nodeCount = ({ nx, ny, layers }: Lattice): number => nx * ny * layers.length;
@@ -33,7 +33,7 @@ describe('pitchFor and rho', () => {
     expect(rho(4002, 1017)).toBeCloseTo(4066.1, 1);
   });
 
-  it.each([4, 8] as const)('gives the smallest pitch at which parallel wires are legal %d nodes apart', (k) => {
+  it.each([4, 8, 16] as const)('gives the smallest pitch at which parallel wires are legal %d nodes apart', (k) => {
     for (let finest = 100; finest <= 30_000; finest += 37) {
       const pitch = pitchFor(finest, k);
       expect(k * pitch).toBeGreaterThanOrEqual(rho(finest + GUARD, pitch));

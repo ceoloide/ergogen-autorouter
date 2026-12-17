@@ -18,13 +18,19 @@ export interface RoutedConnection {
   readonly startEntry: number | null;
   /** The entry segment that leads from the last step to a pad, as an index into `Access.entries`. */
   readonly endEntry: number | null;
-  /** Always false: vias into planes are not supported yet. */
+  /** Whether a via at the last step ends the connection in a plane of the net, on any layer. `endEntry` is then null. */
   readonly planeDrop: boolean;
 }
 
 export interface RoutedNet {
   readonly net: NetId;
   readonly connections: readonly RoutedConnection[];
+}
+
+/** The columns of the vias of a connection, in the order of its steps. */
+export function viaColumnsOf({ steps, planeDrop }: Pick<RoutedConnection, 'steps' | 'planeDrop'>): number[] {
+  const ends = planeDrop ? steps.slice(-1) : [];
+  return [...steps.filter(({ layerSlot }, index) => index > 0 && steps[index - 1]?.layerSlot !== layerSlot), ...ends].map(({ column }) => column);
 }
 
 /**
@@ -44,7 +50,6 @@ export function copperOf(
   const width = rules.wireWidth(net);
   const padstack = profiles.via[profiles.viaOf(net)]?.via;
   if (padstack === undefined) throw new RangeError(`net ${net} has no via profile`);
-  const viaColumns = new Set<number>();
 
   const entryWires = (id: number | null): Wire[] => {
     if (id === null) return [];
@@ -62,7 +67,6 @@ export function copperOf(
         if (isStraightOn) run.points.pop();
         run.points.push(at);
       } else {
-        if (run !== undefined) viaColumns.add(column);
         runs.push({ layerSlot, points: [at] });
       }
     }
@@ -74,7 +78,7 @@ export function copperOf(
   };
 
   const wires = connections.flatMap(({ steps, startEntry, endEntry }) => [...entryWires(startEntry), ...pathWires(steps), ...entryWires(endEntry)]);
-  const vias = [...viaColumns].map((column): Via => ({ net, at: pointOf(lattice, column), via: padstack, origin: 'router' }));
+  const vias = [...new Set(connections.flatMap(viaColumnsOf))].map((column): Via => ({ net, at: pointOf(lattice, column), via: padstack, origin: 'router' }));
   return { wires, vias };
 }
 

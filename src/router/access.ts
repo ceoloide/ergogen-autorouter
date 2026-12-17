@@ -1,6 +1,6 @@
 import { contains, gap, intersects, pointSkeletonDistance } from '../geom/distance.js';
 import { type Point, cross, dot, sqDist } from '../geom/point.js';
-import { type Shape, type Skeleton, capsule, circle } from '../geom/shapes.js';
+import { type Shape, type Skeleton, bbox, capsule, circle } from '../geom/shapes.js';
 import { EPS, GUARD, roundHalfEven, umToUnits } from '../geom/units.js';
 import type { Board, LayerId, NetId, Pad } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
@@ -18,7 +18,10 @@ export interface OnNetNode {
   readonly item: { readonly kind: 'pad' | 'input-wire' | 'input-via' | 'plane'; readonly index: number };
 }
 
-/** A straight wire off the lattice, from inside a pad without an on-net node on the layer to a node. */
+/**
+ * A straight wire off the lattice, from inside a pad to a node. A pad has them on a layer where it has no on-net node,
+ * and more if it has long necks.
+ */
 export interface EntrySegment {
   /** Index into `Access.entries`. */
   readonly id: number;
@@ -27,7 +30,8 @@ export interface EntrySegment {
   readonly net: NetId;
   readonly layer: LayerId;
   readonly anchor: Point;
-  readonly anchorKind: 'center' | 'edge';
+  /** `inner` for a long neck, which may start anywhere in the pad. */
+  readonly anchorKind: 'center' | 'edge' | 'inner';
   /** The column of `end`. */
   readonly column: number;
   readonly end: Point;
@@ -55,25 +59,66 @@ export interface Access {
    * the others anew.
    */
   readonly onNet: Iterable<OnNetNode>;
-  /** By pad, then layer slot, then column. */
+  /**
+   * By pad, then layer slot, then column. A segment from the pad centre that is wider than the pad is followed by one
+   * as wide as the pad, which leaves room for the necks of the pads beside it. Long necks come after all others.
+   */
   readonly entries: readonly EntrySegment[];
   /** One per pad of a net with at least two pads, in the order of the pads. */
   readonly terminals: readonly { readonly pad: number; readonly kind: AccessKind }[];
+  /** Whether a node at the column, on the layer of the plane, is in the plane. `plane` is an index into `Board.planes`. */
+  inPlane(plane: number, column: number): boolean;
+  /** Whether a via of the net of the plane at the column would touch the plane, as `viaPlaneLayers` has it. */
+  viaInPlane(plane: number, column: number): boolean;
 }
 
 /** How far entry segments reach beyond the keep-away of a wire around the pad, in pitches. */
 const REACH_PITCHES = 3;
 
+/** How far long necks reach, as a multiple of the keep-away of a wire around the pad: past a pad of the same size next to it. */
+const LONG_REACH = 3;
+
+/** Long necks start at the nodes of a grid of this size over the pad. */
+const INNER_ANCHORS = 5;
+
 /** How far an edge anchor is inside the pad. More than the error with which KiCad approximates a curved pad. */
 const EDGE_INSET = umToUnits(10);
 
-/** Finds where the wires of each net may end at its pads, input wiring and planes (ARCHITECTURE section 3.4, Pad access). */
-export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps: StaticMaps): Access {
+/**
+ * Finds where the wires of each net may end at its pads, input wiring and planes (ARCHITECTURE section 3.4, Pad access).
+ * The pads in `longNecks` also get entry segments that reach farther and start anywhere in the pad. They
+ * can lead out between other pads where no wire of the full width fits.
+ */
+export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps: StaticMaps, longNecks: ReadonlySet<number> = new Set()): Access {
   const { lattice } = maps;
   const items = itemsOf(board, rules).filter(({ kind }) => kind !== 'via-keepout');
   const obstacles = lattice.layers.map((slotLayer) => items.filter(({ layer }) => layer === null || layer === slotLayer));
   const inPads: OnNetNode[] = [];
   const entries: EntrySegment[] = [];
+
+  /**
+   * Returns the widest wire from a to b that is legal on the real copper, at most the width of the class. Any result
+   * below the minimum neck width means none. Both points must be within `reach` of `center`, or less than a unit farther.
+   */
+  const necksAround = (net: NetId, layerSlot: number, center: Point, reach: number): ((a: Point, b: Point) => number) => {
+    const [classWidth, minWidth] = [rules.wireWidth(net), minWidthOf(net)];
+    // What a wire within reach could come too close to.
+    const foreign = (obstacles[layerSlot] ?? [])
+      .filter(({ owner }) => owner !== net + 1)
+      .map(({ shape, required }) => ({ shape, keepAway: required({ kind: 'wire', net }) + GUARD }))
+      .filter(({ shape, keepAway }) => pointSkeletonDistance(center, shape.skeleton) - shape.radius < reach + 1 + classWidth / 2 + keepAway);
+    return (a, b) => {
+      const line = capsule(a, b, 0);
+      let width = classWidth;
+      for (const { shape, keepAway } of foreign) {
+        width = Math.min(width, Math.floor(2 * (gap(line, shape) - keepAway + EPS)));
+        if (width < minWidth) break;
+      }
+      return width;
+    };
+  };
+  // A wire of the class width is not a neck, so a minimum above that width does not rule it out.
+  const minWidthOf = (net: NetId): number => Math.min(rules.minNeckWidth(net), rules.wireWidth(net));
 
   /** Adds the on-net nodes of the pad on one layer, or else its entry segments. */
   const accessOnLayer = (pad: Pad, net: NetId, layerSlot: number, layer: LayerId): AccessKind => {
@@ -84,28 +129,12 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     const profile = profiles.wireOf(net);
     const isLegal = (column: number): boolean => wireLegal(maps, net, profile, layerSlot, column);
 
-    const classWidth = rules.wireWidth(net);
-    // A wire of the class width is not a neck, so a minimum above that width does not rule it out.
-    const minWidth = Math.min(rules.minNeckWidth(net), classWidth);
+    const [classWidth, minWidth] = [rules.wireWidth(net), minWidthOf(net)];
     const clearance = profiles.wire[profile]?.clearance ?? 0;
     const circumradius = Math.max(...copper.map((shape) => farthest(center, shape)));
     const reach = circumradius + classWidth / 2 + clearance + GUARD + REACH_PITCHES * lattice.pitch;
 
-    // What a wire within reach could come too close to. Rounding may move an edge anchor out by less than a unit.
-    const foreign = (obstacles[layerSlot] ?? [])
-      .filter(({ owner }) => owner !== net + 1)
-      .map(({ shape, required }) => ({ shape, keepAway: required({ kind: 'wire', net }) + GUARD }))
-      .filter(({ shape, keepAway }) => pointSkeletonDistance(center, shape.skeleton) - shape.radius < reach + 1 + classWidth / 2 + keepAway);
-    /** The widest wire from a to b that is legal on the real copper, at most `classWidth`. Any result below `minWidth` means none. */
-    const widest = (a: Point, b: Point): number => {
-      const line = capsule(a, b, 0);
-      let width = classWidth;
-      for (const { shape, keepAway } of foreign) {
-        width = Math.min(width, Math.floor(2 * (gap(line, shape) - keepAway + EPS)));
-        if (width < minWidth) break;
-      }
-      return width;
-    };
+    const widest = necksAround(net, layerSlot, center, reach);
 
     const inside = nodesAround(lattice, center, circumradius).filter(({ column, at }) => isLegal(column) && inPad(at));
     if (inside.length > 0) {
@@ -130,6 +159,8 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
         const width = widest(anchor, end);
         if (width < minWidth) continue;
         entries.push({ id: entries.length, pad: pad.id, net, layer, anchor, anchorKind, column, end, width, endsIn });
+        const padWidth = anchorKind === 'center' ? Math.max(minWidth, widthAt(copper, center)) : width;
+        if (padWidth < width) entries.push({ id: entries.length, pad: pad.id, net, layer, anchor, anchorKind, column, end, width: padWidth, endsIn });
         widestEntry = Math.max(widestEntry, width);
       }
       return widestEntry;
@@ -148,6 +179,29 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     const kinds = lattice.layers.map((layer, layerSlot) => accessOnLayer(pad, net, layerSlot, layer));
     return [{ pad: id, kind: padInPlane(board, pad) ? 'in-plane' : best(kinds) }];
   });
+
+  /** Adds a segment to every `lattice.k / 4`th node along each axis within the long reach, the widest that there is. */
+  const addLongNecks = ({ id: pad, center }: Pad, net: NetId, layerSlot: number, layer: LayerId, copper: readonly Shape[]): void => {
+    const profile = profiles.wireOf(net);
+    const circumradius = Math.max(...copper.map((shape) => farthest(center, shape)));
+    const reach = LONG_REACH * (circumradius + rules.wireWidth(net) / 2 + (profiles.wire[profile]?.clearance ?? 0) + GUARD);
+    const widest = necksAround(net, layerSlot, center, reach);
+    const anchors = copper.flatMap((shape) => innerPoints(shape));
+    const stride = lattice.k / 4;
+    for (const { column, at: end } of nodesAround(lattice, center, reach)) {
+      if ((column % lattice.nx) % stride !== 0 || Math.floor(column / lattice.nx) % stride !== 0 || !wireLegal(maps, net, profile, layerSlot, column)) continue;
+      const best = anchors.map((anchor) => ({ anchor, width: sqDist(anchor, end) === 0 ? 0 : widest(anchor, end) })).reduce((a, b) => (b.width > a.width ? b : a), { anchor: center, width: 0 });
+      if (best.width >= minWidthOf(net)) entries.push({ id: entries.length, pad, net, layer, anchorKind: 'inner', column, end, endsIn: 'node', ...best });
+    }
+  };
+  for (const pad of board.pads) {
+    const { id, net } = pad;
+    if (net === null || !longNecks.has(id)) continue;
+    for (const [layerSlot, layer] of lattice.layers.entries()) {
+      const copper = copperOn(pad, layer);
+      if (copper.length > 0) addLongNecks(pad, net, layerSlot, layer, copper);
+    }
+  }
 
   /** The on-net nodes of an input item or plane on one layer, where it has these shapes. */
   function* nodesInside(item: OnNetNode['item'], net: NetId | null, layer: LayerId, shapes: readonly Shape[]): Generator<OnNetNode> {
@@ -168,29 +222,67 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     }
     for (const [index, { net, layer, shape }] of board.planes.entries()) yield* nodesInside({ kind: 'plane', index }, net, layer, [shape]);
   }
-  return { onNet: { [Symbol.iterator]: onNet }, entries, terminals };
+  return {
+    onNet: { [Symbol.iterator]: onNet },
+    entries,
+    terminals,
+    inPlane: nodesNearPlanes(board, lattice, () => 0),
+    viaInPlane: nodesNearPlanes(board, lattice, (net) => rules.viaDiameter(net) / 2),
+  };
 }
 
-/** The columns of the nodes inside any of the shapes, in ascending order. */
-function* columnsInside(lattice: Lattice, shapes: readonly Shape[]): Generator<number> {
+/**
+ * Returns whether a column is within the distance for the net of a plane from that plane. The nodes near a plane are
+ * found when it is first asked for, because a search asks for the same plane at every node.
+ */
+function nodesNearPlanes({ planes }: Board, lattice: Lattice, distanceFor: (net: NetId) => number): (plane: number, column: number) => boolean {
+  const { nx, ix0, iy0 } = lattice;
+  const found = new Map<number, ReadonlyMap<number, readonly Span[]>>();
+  const rowsNear = (index: number): ReadonlyMap<number, readonly Span[]> => {
+    const plane = planes[index];
+    if (plane === undefined) throw new RangeError(`there is no plane ${index}`);
+    const { skeleton, radius } = plane.shape;
+    const rows = rowsInside(lattice, [{ skeleton, radius: radius + distanceFor(plane.net) }]);
+    found.set(index, rows);
+    return rows;
+  };
+  return (plane, column) => {
+    const ix = ix0 + (column % nx);
+    const row = (found.get(plane) ?? rowsNear(plane)).get(iy0 + Math.floor(column / nx));
+    return row?.some(({ from, to }) => from <= ix && ix <= to) ?? false;
+  };
+}
+
+/** The nodes inside any of the shapes, as spans by row. The rows are in no order, and their spans ascend and are apart. */
+function rowsInside(lattice: Lattice, shapes: readonly Shape[]): ReadonlyMap<number, readonly Span[]> {
   const { pitch, ix0, nx } = lattice;
   const rows = new Map<number, Span[]>();
   for (const { skeleton, radius } of shapes) {
     for (const [a, b] of boundsOf(skeleton)) collectSpans(rows, lattice, a, b, radius + EPS);
     if (skeleton.kind !== 'region') continue;
     forEachRunInside(lattice, skeleton, (iy, left, right) => {
-      const span = { from: firstNode(left, pitch), to: Math.min(ix0 + nx - 1, lastNode(right, pitch)) };
+      const span = { from: Math.max(ix0, firstNode(left, pitch)), to: Math.min(ix0 + nx - 1, lastNode(right, pitch)) };
       const row = rows.get(iy);
       if (row === undefined) rows.set(iy, [span]);
       else row.push(span);
     });
   }
-  for (const [iy, spans] of [...rows].sort(([a], [b]) => a - b)) {
-    // The spans of a row may overlap.
-    let next = ix0;
+  for (const [iy, spans] of rows) {
+    const apart: Span[] = [];
     for (const { from, to } of spans.sort((a, b) => a.from - b.from)) {
-      for (next = Math.max(next, from); next <= to; next++) yield columnOf(lattice, next, iy);
+      const last = apart.at(-1);
+      if (last !== undefined && from <= last.to + 1) apart[apart.length - 1] = { from: last.from, to: Math.max(last.to, to) };
+      else apart.push({ from, to });
     }
+    rows.set(iy, apart);
+  }
+  return rows;
+}
+
+/** The columns of the nodes inside any of the shapes, in ascending order. */
+function* columnsInside(lattice: Lattice, shapes: readonly Shape[]): Generator<number> {
+  for (const [iy, spans] of [...rowsInside(lattice, shapes)].sort(([a], [b]) => a - b)) {
+    for (const { from, to } of spans) for (let ix = from; ix <= to; ix++) yield columnOf(lattice, ix, iy);
   }
 }
 
@@ -255,6 +347,24 @@ function boundsOf(skeleton: Skeleton): (readonly [Point, Point])[] {
     case 'region':
       return skeleton.rings.flatMap(({ points }) => points.map((to, index) => [points.at(index - 1) ?? to, to] as const));
   }
+}
+
+/** The diameter of the largest circle around p inside one of the shapes, rounded down to an integer. Not positive if p is in none. */
+function widthAt(copper: readonly Shape[], p: Point): number {
+  const radii = copper.map(({ skeleton, radius }) =>
+    skeleton.kind === 'region' && contains({ skeleton, radius }, p)
+      ? radius + Math.min(...boundsOf(skeleton).map(([a, b]) => pointSkeletonDistance(p, { kind: 'segment', a, b })))
+      : radius - pointSkeletonDistance(p, skeleton),
+  );
+  return Math.floor(2 * Math.max(...radii));
+}
+
+/** Points of the unit grid in the shape, spread evenly over it. */
+function innerPoints(shape: Shape): Point[] {
+  const { minX, minY, maxX, maxY } = bbox(shape);
+  const along = (min: number, max: number): number[] =>
+    Array.from({ length: INNER_ANCHORS }, (_, index) => roundHalfEven(min + ((index + 0.5) * (max - min)) / INNER_ANCHORS));
+  return along(minY, maxY).flatMap((y) => along(minX, maxX).map((x) => ({ x, y }))).filter((p) => contains(shape, p));
 }
 
 /** The distance from p to the point of the shape that is farthest from it. */

@@ -1,4 +1,5 @@
 import { sqDist } from '../geom/point.js';
+import { type BBox, bbox } from '../geom/shapes.js';
 import type { NetId } from '../model/board.js';
 import type { EntrySegment } from './access.js';
 import type { RouterContext } from './context.js';
@@ -14,6 +15,13 @@ export type Endpoint =
   | { readonly kind: 'node'; readonly layerSlot: number; readonly column: number }
   /** `entry` is an index into `Access.entries`. */
   | { readonly kind: 'entry'; readonly entry: number };
+
+/**
+ * Where a path may end. In a plane of the net, an index into `Board.planes`, it may end at every node on its layer,
+ * and on any other layer with a via that touches it. No wire needs to be legal where that via meets the plane. A plane
+ * cannot be a source, because a search from all of its nodes would flood the board.
+ */
+export type Target = Endpoint | { readonly kind: 'plane'; readonly plane: number };
 
 /** The price of a path. Every cost is an integer. */
 export interface CostModel {
@@ -48,7 +56,7 @@ export interface SearchResult {
 export interface SearchRequest {
   readonly net: NetId;
   readonly sources: readonly Endpoint[];
-  readonly targets: readonly Endpoint[];
+  readonly targets: readonly Target[];
   /** The nodes that the path may use, as node indices like those of `Lattice`, limits included. Endpoints outside do not count. */
   readonly window: { readonly ix0: number; readonly iy0: number; readonly ix1: number; readonly iy1: number };
   /** How many nodes the search may expand before it gives up. */
@@ -93,6 +101,9 @@ interface Goal {
   readonly node: number;
   /** Whether a source is there as well, so that the path has no other node. */
   readonly isMeeting: boolean;
+  readonly endEntry: number | null;
+  /** Whether it ends with a via into a plane. */
+  readonly planeDrop: boolean;
 }
 
 /**
@@ -101,7 +112,7 @@ interface Goal {
  * inside the window, or if it takes more than `maxExpansions`.
  *
  * Throws `RangeError` for a net without a wire profile, and for an endpoint that does not exist or is an entry
- * segment of another net.
+ * segment or a plane of another net.
  */
 export function findPath(context: RouterContext, request: SearchRequest, cost: CostModel): SearchResult {
   const search = searchPath(context, request, cost);
@@ -113,7 +124,7 @@ export function findPath(context: RouterContext, request: SearchRequest, cost: C
 
 /** Does what `findPath` does, and yields after every `EXPANSIONS_PER_STEP` nodes, so that other tasks can run meanwhile. */
 export function* searchPath(context: RouterContext, request: SearchRequest, cost: CostModel): Generator<void, SearchResult> {
-  const { profiles, lattice, maps, occupancy } = context;
+  const { board, rules, profiles, lattice, maps, access, occupancy } = context;
   const { history } = occupancy;
   const { net, maxExpansions } = request;
   const wireProfile = profiles.wireOf(net);
@@ -133,6 +144,13 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
   const columnAt = (x: number, y: number): number => (bottom + y) * lattice.nx + left + x;
   const xOf = (node: number): number => node % width;
   const yOf = (node: number): number => Math.floor((node % layerSize) / width);
+  /** The nodes within `reach` units of the box, or a little more. */
+  const nodesTouching = ({ minX, minY, maxX, maxY }: BBox, reach: number): BBox => ({
+    minX: Math.floor((minX - reach) / lattice.pitch) - lattice.ix0 - left,
+    minY: Math.floor((minY - reach) / lattice.pitch) - lattice.iy0 - bottom,
+    maxX: Math.ceil((maxX + reach) / lattice.pitch) - lattice.ix0 - left,
+    maxY: Math.ceil((maxY + reach) / lattice.pitch) - lattice.iy0 - bottom,
+  });
   const stepAt = (node: number): PathStep => ({ layerSlot: Math.floor(node / layerSize), column: columnAt(xOf(node), yOf(node)) });
 
   const wireCost = (base: number, layerSlot: number, column: number): number =>
@@ -143,7 +161,7 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
    * The cost of a via that a wire leaves on the layer. The same nets may be too close to both, or have been, so
    * neither they nor the histories are added up.
    */
-  const viaCost = (layerSlot: number, column: number): number =>
+  const layerChangeCost = (layerSlot: number, column: number): number =>
     viaLegal(maps, net, viaProfile, column) && wireLegal(maps, net, wireProfile, layerSlot, column)
       ? cost.step(
           cost.via,
@@ -151,6 +169,9 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
           Math.max(history.via(viaProfile, column), history.wire(wireProfile, layerSlot, column)),
         )
       : Infinity;
+  /** The cost of a via that only has to touch a plane. */
+  const planeDropCost = (column: number): number =>
+    viaLegal(maps, net, viaProfile, column) ? cost.step(cost.via, occupancy.via(viaProfile, column), history.via(viaProfile, column)) : Infinity;
 
   const terminalsAt = (endpoints: readonly Endpoint[]): Map<number, Terminal> => {
     const terminals = new Map<number, Terminal>();
@@ -165,10 +186,25 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
     return terminals;
   };
   const sources = terminalsAt(request.sources);
-  const targets = terminalsAt(request.targets);
-  if (sources.size === 0 || targets.size === 0) return { connection: null, expansions: 0 };
+  const targets = terminalsAt(request.targets.filter((target) => target.kind !== 'plane'));
+  const planes = request.targets
+    .filter((target) => target.kind === 'plane')
+    .map(({ plane: index }) => {
+      const plane = board.planes[index];
+      if (plane?.net !== net) throw new RangeError(`net ${net} has no plane ${index}`);
+      return { index, slot: lattice.layers.indexOf(plane.layer), box: nodesTouching(bbox(plane.shape), rules.viaDiameter(net) / 2) };
+    })
+    .filter(({ box }) => box.minX < width && box.maxX >= 0 && box.minY < height && box.maxY >= 0);
+  if (sources.size === 0 || (targets.size === 0 && planes.length === 0)) return { connection: null, expansions: 0 };
+  const isInPlane = (layerSlot: number, column: number): boolean => planes.some(({ index, slot }) => slot === layerSlot && access.inPlane(index, column));
   const estimate = estimator(
-    [...targets.keys()].map((node) => ({ slot: Math.floor(node / layerSize), x: xOf(node), y: yOf(node) })),
+    [
+      ...[...targets.keys()].map((node) => {
+        const [x, y] = [xOf(node), yOf(node)];
+        return { slot: Math.floor(node / layerSize), minX: x, minY: y, maxX: x, maxY: y };
+      }),
+      ...planes.map(({ slot, box }) => ({ slot, ...box })),
+    ],
     cost.via,
   );
 
@@ -194,9 +230,9 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
   };
 
   for (const [node, source] of sources) {
-    const target = targets.get(node);
-    if (target !== undefined) reachGoal({ cost: source.cost + target.cost, node, isMeeting: true });
     const { layerSlot, column } = stepAt(node);
+    const target = isInPlane(layerSlot, column) ? IN_PLANE : targets.get(node);
+    if (target !== undefined) reachGoal({ cost: source.cost + target.cost, node, isMeeting: true, endEntry: target.entry, planeDrop: false });
     reach(node, xOf(node), yOf(node), layerSlot, source.cost + wireCost(ORTHOGONAL, layerSlot, column), FROM_SOURCE);
   }
 
@@ -213,9 +249,16 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
       expansions += 1;
 
       const target = targets.get(node);
-      if (target !== undefined) reachGoal({ cost: nodeCost + target.cost, node, isMeeting: false });
+      if (target !== undefined) reachGoal({ cost: nodeCost + target.cost, node, isMeeting: false, endEntry: target.entry, planeDrop: false });
       const layerSlot = Math.floor(node / layerSize);
       const [x, y] = [xOf(node), yOf(node)];
+      if (planes.length > 0) {
+        const column = columnAt(x, y);
+        if (isInPlane(layerSlot, column)) reachGoal({ cost: nodeCost, node, isMeeting: false, endEntry: null, planeDrop: false });
+        else if (planes.some(({ index }) => access.viaInPlane(index, column))) {
+          reachGoal({ cost: nodeCost + planeDropCost(column), node, isMeeting: false, endEntry: null, planeDrop: true });
+        }
+      }
       for (const { dx, dy, base, from } of MOVES) {
         const [toX, toY] = [x + dx, y + dy];
         if (toX < 0 || toX >= width || toY < 0 || toY >= height) continue;
@@ -227,7 +270,7 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
         if (toSlot === layerSlot) continue;
         const to = node + (toSlot - layerSlot) * layerSize;
         if (nodeCost + cost.via >= (costs[to] ?? 0)) continue;
-        reach(to, x, y, toSlot, nodeCost + viaCost(toSlot, columnAt(x, y)), FROM_VIA + layerSlot);
+        reach(to, x, y, toSlot, nodeCost + layerChangeCost(toSlot, columnAt(x, y)), FROM_VIA + layerSlot);
       }
     }
     return 'go on';
@@ -240,15 +283,18 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
   if (goal === undefined) return { connection: null, expansions };
 
   let { node } = goal;
-  const endEntry = targets.get(node)?.entry ?? null;
+  const { endEntry, planeDrop } = goal;
   const steps = [stepAt(node)];
   for (let from = cameFrom[node]; !goal.isMeeting && from !== undefined && from !== FROM_SOURCE; from = cameFrom[node]) {
     const move = MOVES[from - FROM_MOVE];
     node = move === undefined ? (from - FROM_VIA) * layerSize + (node % layerSize) : node - move.dy * width - move.dx;
     steps.push(stepAt(node));
   }
-  return { connection: { net, steps: steps.reverse(), startEntry: sources.get(node)?.entry ?? null, endEntry, planeDrop: false }, expansions };
+  return { connection: { net, steps: steps.reverse(), startEntry: sources.get(node)?.entry ?? null, endEntry, planeDrop }, expansions };
 }
+
+/** A place in a plane, as an endpoint. */
+const IN_PLANE: Terminal = { cost: 0, entry: null };
 
 /** The node of an endpoint and the cost of its entry segment. */
 function locate(endpoint: Endpoint, { lattice, access, occupancy }: RouterContext, net: NetId, cost: CostModel): PathStep & Terminal {
@@ -275,20 +321,17 @@ const entryBase = ({ anchor, end }: EntrySegment, { pitch }: Lattice): number =>
 
 /**
  * A lower bound on the cost from a place to the nearest target: the octile distance to the box around the targets
- * of a layer, and a via if that is another layer.
+ * of a layer, and a via if that is another layer. The slot of a layer that is not routable is -1.
  */
-function estimator(
-  targets: readonly { readonly slot: number; readonly x: number; readonly y: number }[],
-  via: number,
-): (x: number, y: number, layerSlot: number) => number {
-  const boxes = new Map<number, { minX: number; minY: number; maxX: number; maxY: number }>();
-  for (const { slot, x, y } of targets) {
-    const box = boxes.get(slot) ?? { minX: x, minY: y, maxX: x, maxY: y };
+function estimator(targets: readonly (BBox & { readonly slot: number })[], via: number): (x: number, y: number, layerSlot: number) => number {
+  const boxes = new Map<number, BBox>();
+  for (const { slot, ...target } of targets) {
+    const box = boxes.get(slot) ?? target;
     boxes.set(slot, {
-      minX: Math.min(box.minX, x),
-      minY: Math.min(box.minY, y),
-      maxX: Math.max(box.maxX, x),
-      maxY: Math.max(box.maxY, y),
+      minX: Math.min(box.minX, target.minX),
+      minY: Math.min(box.minY, target.minY),
+      maxX: Math.max(box.maxX, target.maxX),
+      maxY: Math.max(box.maxY, target.maxY),
     });
   }
   const list = [...boxes].map(([slot, box]) => ({ slot, ...box }));

@@ -234,7 +234,7 @@ Classes that share a wire profile share wire maps even when their vias differ (`
 
 **Lattice.**
 - Nodes are (routable layer, ix, iy) at pitch P. Node (ix, iy) sits at (ix·P, iy·P), so the lattice is anchored at the DSN origin and does not depend on the board's bounding box.
-- P = ⌈(s + g) / √(k² − ½)⌉ units, where s is the smallest width + clearance over active classes and k = 4.
+- P = ⌈(s + g) / √(k² − ½)⌉ units, where s is the smallest width + clearance over active classes and k = 4. Refinement (see Termination) uses k = 8 and k = 16.
 - For 200/200 rules P is 101.7 µm. Orthogonal tracks sit 4 nodes apart: 406.8 µm against an ideal 400. Tracks at 45° sit 6 diagonals apart: 431.5 µm.
 - Across the parity set P runs from 40.7 to 635 µm, median 114.
 
@@ -273,6 +273,8 @@ Classes that share a wire profile share wire maps even when their vias differ (`
   - For each node in reach, the edge anchor is the last point of the centre-to-node segment that lies inside the pad's copper, moved 10 µm back toward the centre and rounded to the unit grid. It must itself lie inside the copper.
   - That is the shortest segment on its line that still ends inside the pad. Any width that a deeper anchor on the same line allows, it allows too, so one candidate per node is enough.
   - The 10 µm inset exceeds the snap error and the default 5 µm error of KiCad's polygon approximation of curved pads, so the end also lies inside the pad as KiCad sees it.
+- **Pad-width necks.** A centre-anchored entry that is wider than its pad is followed by one as wide as the pad. It leaves room for the necks of the pads beside it, so two wide nets on adjacent pins do not block each other.
+- **Long necks.** A pad that is still cut off by fixed copper on the finest lattice gets longer entries from a grid of anchors inside the pad, for the last attempt only.
 - Entry segments are off the routing lattice. Each has its own occupancy counter, updated by the same stamping pass through a static index of entry segments.
 
 Prototype census of all 143,038 terminals on the 996 parity boards:
@@ -297,7 +299,7 @@ Prototype census of all 143,038 terminals on the 996 parity boards:
 - A* with many sources and many targets, on the net's wire profile. Moves are 8 in-plane directions plus layer changes.
 - A layer change is a through via at a via-legal node that is also wire-legal on the destination layer.
 - **Terminal plane-drop via move:** at any routable-layer node `(l, ix, iy)` where `(ix, iy)` is via-legal and the via copper intersects a target component's plane on any copper layer (including non-routable `power` layers), A* may take a terminal via move into that plane, paying via cost + via occupancy without requiring a destination routable layer or wire-legality on another layer. This supports 1-routable-layer power-plane boards and classes where `wire_width > via_diam`.
-- A multi-pin net grows as a tree: orient search from the smaller unconnected component (never flooding the open set from a whole-board plane component) toward the nearest unconnected component (or toward the plane-containing component).
+- A multi-pin net grows as a tree: orient search from the smaller unconnected component (never flooding the open set from a whole-board plane component) toward the nearest unconnected component and every plane-containing one. If that fails and the source itself has a plane, the other components search toward it.
 - Costs are integers (10 orthogonal, 14 diagonal, a configurable via cost). The heuristic is octile distance plus a via term.
 - Search runs inside a bounding window that widens on failure.
 
@@ -310,6 +312,7 @@ Prototype census of all 143,038 terminals on the 996 parity boards:
 **Termination and the legality invariant.**
 - Routing stops on zero conflicts, a pass cap, a deterministic effort budget (node expansions) or an optional wall-clock limit.
 - Stagnation triggers one pitch refinement (k = 8) if the node cap allows.
+- A connection with no way past the fixed copper, which no further pass can change, moves on at once: to k = 8, to k = 16, and then to long necks on the coarsest lattice that leaves the fewest such connections. The best result stays.
 - If conflicts remain at the stop, conflicting connections are ripped greedily until every counter under routed copper is zero.
 - Final exact check: the pipeline runs `verifyBoard` on the result before writing. A router-introduced violation removes the offending connection, emits an `internal-legality` diagnostic, and the check repeats. Each round removes copper, so it terminates.
 - The emitted SES therefore never contains a router-introduced violation. Incompleteness is reported as unrouted connections. The bench treats `internal-legality` as a failure.
@@ -365,7 +368,7 @@ Prototype census of all 143,038 terminals on the 996 parity boards:
    - the via padstack is the class's;
    - wires are on routable layers;
    - coordinates are integers in 100 nm units (the verifier knows nothing of the routing pitch);
-   - every router wire end and via centre lies inside another same-net item's copper.
+   - every router wire end and via centre lies inside another same-net item's copper, except that a via may also just touch a plane of its net with its disc, as in check 1.
 
 The last rule is stricter than check 1 on purpose: KiCad decides connectivity by end points.
 

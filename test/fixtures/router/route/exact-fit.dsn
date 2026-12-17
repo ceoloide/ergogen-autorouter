@@ -1,0 +1,32 @@
+(pcb exact-fit.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (boundary (path pcb 0  0 0  11000 0  11000 -9000  0 -9000  0 0))
+    (keepout "" (polygon F.Cu 0  0 -4300  4295 -4300  4295 -4700  0 -4700  0 -4300))
+    (keepout "" (polygon F.Cu 0  6835 -4300  11000 -4300  11000 -4700  6835 -4700  6835 -4300))
+    (via Via)
+    (rule (width 300) (clearance 250))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Round a1 5565 -800)
+      (pin Round a2 5565 -8200)
+      (pin Wide x1 4295 -4500)
+      (pin Wide x2 6835 -4500)
+    )
+    (padstack Round (shape (circle F.Cu 1000)) (attach off))
+    (padstack Wide (shape (circle F.Cu 1700)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+  )
+  (wiring
+  )
+)

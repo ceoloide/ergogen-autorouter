@@ -56,6 +56,36 @@ describe('a run', () => {
     }
   }, 60_000);
 
+  it('moves to a quarter of the pitch if a channel is too narrow for half of it', async () => {
+    const board = boardOf('exact-fit');
+    const session = await routed(board);
+    const { wires } = session.wiring();
+    expect([session.pitch, verifyBoard(board, session.wiring()).unrouted, wires.map(({ width }) => width)]).toEqual([pitchFor(5500, 16), 0, [3000]]);
+
+    const limited = sessionOf(board, { maxLatticeNodes: 30_000 });
+    expect(await limited.run({})).toMatchObject({ stoppedBy: 'converged' });
+    expect(verifyBoard(board, limited.wiring()).unrouted).toBe(1);
+  });
+
+  it('leads out of a pad between others by a neck that is longer than usual', async () => {
+    const board = boardOf('long-neck');
+    const session = await routed(board);
+    const { unrouted, routerIntroduced } = verifyBoard(board, session.wiring());
+    expect([unrouted, routerIntroduced]).toEqual([0, []]);
+    const necks = session.wiring().wires.filter(({ width }) => width < 10_000);
+    expect(necks.map(({ points }) => points.length)).toEqual([2]);
+    // It passes between two pads that are 812.8 um apart.
+    expect(necks[0]?.width).toBeLessThanOrEqual(8128 - 2 * 2540);
+  });
+
+  it('narrows the necks to pads side by side, so that two wide nets do not block each other', async () => {
+    const board = boardOf('adjacent-necks');
+    const session = await routed(board);
+    const { unrouted, routerIntroduced } = verifyBoard(board, session.wiring());
+    expect([unrouted, routerIntroduced]).toEqual([0, []]);
+    expect(session.wiring().wires.some(({ width }) => width === 5100)).toBe(true);
+  });
+
   it('connects what was dropped when it is run again', async () => {
     const board = boardOf('tree');
     const session = await routed(board);

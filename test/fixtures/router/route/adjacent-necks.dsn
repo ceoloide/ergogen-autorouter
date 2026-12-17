@@ -1,0 +1,31 @@
+(pcb adjacent-necks.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (boundary (path pcb 0  0 0  17000 0  17000 -10000  0 -10000  0 0))
+    (via Via)
+    (rule (width 4000) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Round p1 2500 -5000)
+      (pin Pin p2 8000 -5000)
+      (pin Pin q1 9270 -5000)
+      (pin Round q2 14500 -5000)
+    )
+    (padstack Round (shape (circle F.Cu 1600)) (attach off))
+    (padstack Pin (shape (rect F.Cu -255 -580 255 580)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (attach off))
+  )
+  (network
+    (net P (pins J1-p1 J1-p2))
+    (net Q (pins J1-q1 J1-q2))
+  )
+  (wiring
+  )
+)
