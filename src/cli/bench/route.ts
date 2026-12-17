@@ -51,6 +51,8 @@ interface BoardRecord {
   readonly internalLegality: readonly string[];
   /** Whether the runs that finished did not all write the same SES. */
   readonly differs: boolean;
+  /** Whether the run through the worker protocol ended like the first one. Null without one, or if either timed out. */
+  readonly viaWorker: 'same' | 'differs' | null;
   /** Why a run did not finish. */
   readonly error?: string;
 }
@@ -64,6 +66,7 @@ export const routeCommand: BenchCommand = {
     repeat: { type: 'string' },
     'min-clean': { type: 'string' },
     'report-only': { type: 'boolean' },
+    'via-worker': { type: 'boolean' },
   },
   run: async (args) => {
     const repeat = countFlag(args.flags, 'repeat') ?? 1;
@@ -72,13 +75,15 @@ export const routeCommand: BenchCommand = {
     const minClean = reportOnly ? 0 : minCleanFlag(args);
     const selected = args.set === undefined ? selectErgogen(args) : selectPcbench(args, args.set);
 
-    const jobs = selected.flatMap((board) => Array.from({ length: repeat }, (_, run) => jobOf(board, args.out, run)));
+    const viaWorker = args.flags['via-worker'] === true;
+    const runs = repeat + Number(viaWorker);
+    const jobs = selected.flatMap((board) => Array.from({ length: runs }, (_, run) => jobOf(board, args.out, run, run === repeat)));
     for (const { args: { sesPath } } of jobs) {
       mkdirSync(dirname(String(sesPath)), { recursive: true });
       rmSync(String(sesPath), { force: true }); // A board that fails must not leave the SES of an earlier run.
     }
     const outcomes = await runJobs<RouteResult>(jobs, { jobs: args.jobs });
-    const boards = selected.map(({ board }, index) => recordOf(board, outcomes.slice(index * repeat, (index + 1) * repeat)));
+    const boards = selected.map(({ board }, index) => recordOf(board, outcomes.slice(index * runs, (index + 1) * runs), repeat));
 
     const { entries } = JSON.parse(readFileSync(LEDGER_FILE, 'utf8')) as ParityLedger;
     const ledgered = new Set(reportOnly ? [] : entries.map(({ board }) => board));
@@ -91,10 +96,12 @@ export const routeCommand: BenchCommand = {
       count(({ routerIntroduced }) => routerIntroduced),
       count(({ internalLegality }) => internalLegality.length),
       count(({ differs }) => Number(differs)),
+      count((record) => Number(record.viaWorker === 'differs')),
     ] as const;
     const figures = [
       `clean: ${clean} of ${boards.length} boards (${((100 * clean) / boards.length).toFixed(1)}%), ${reportOnly ? 'not gated' : `${minClean} needed`}, ${boards.length - gated.length} excused by the ledger`,
       `router-introduced violations: ${illegal[0]}, internal-legality diagnostics: ${illegal[1]}, boards that differ between runs: ${illegal[2]} (${repeat} runs each)`,
+      ...(viaWorker ? [`boards that differ through the worker protocol: ${illegal[3]} of ${count((record) => Number(record.viaWorker !== null))} compared`] : []),
     ];
     return {
       // Nothing excuses a result that is illegal or not deterministic.
@@ -105,12 +112,13 @@ export const routeCommand: BenchCommand = {
   },
 };
 
-function problemsOf({ board, status, unrouted, error, routerIntroduced, internalLegality, differs }: BoardRecord, isLedgered: boolean): string[] {
+function problemsOf({ board, status, unrouted, error, routerIntroduced, internalLegality, differs, viaWorker }: BoardRecord, isLedgered: boolean): string[] {
   return [
     ...(status === 'complete' ? [] : [`${isLedgered ? 'LEDGERED' : 'NOT CLEAN'} ${board}: ${error ?? `${status}, ${unrouted} unrouted`}`]),
     ...(routerIntroduced === 0 ? [] : [`ILLEGAL ${board}: ${routerIntroduced} router-introduced violations`]),
     ...internalLegality.map((message) => `ILLEGAL ${board}: ${message}`),
     ...(differs ? [`DIFFERS ${board}: not every run wrote the same SES`] : []),
+    ...(viaWorker === 'differs' ? [`DIFFERS ${board}: not the same SES through the worker protocol`] : []),
   ];
 }
 
@@ -171,23 +179,26 @@ function rulesOf({ flags }: BenchArgs, profile: Selected['rules']): Selected['ru
 }
 
 /** Runs after the first write to a directory of their own, so that a difference can be looked into. */
-function jobOf({ board, dsnPath, timeoutSeconds, root, rules }: Selected, out: string, run: number): BoardJob {
-  const sesPath = join(out, 'route', ...(run === 0 ? [] : [`repeat-${run + 1}`]), `${board}.ses`);
-  return { board, dsnPath, timeoutSeconds, job: 'route', args: { root, sesPath, ...rules } };
+function jobOf({ board, dsnPath, timeoutSeconds, root, rules }: Selected, out: string, run: number, viaWorker: boolean): BoardJob {
+  const directory = viaWorker ? ['via-worker'] : run === 0 ? [] : [`repeat-${run + 1}`];
+  const sesPath = join(out, 'route', ...directory, `${board}.ses`);
+  return { board, dsnPath, timeoutSeconds, job: 'route', args: { root, sesPath, viaWorker, ...rules } };
 }
 
-function recordOf(board: string, runs: readonly BoardOutcome<RouteResult>[]): BoardRecord {
+/** The first `repeat` of the runs are direct. One more, if there is one, is through the worker protocol. */
+function recordOf(board: string, runs: readonly BoardOutcome<RouteResult>[], repeat: number): BoardRecord {
+  const viaWorker = compareOutcomes(runs[0], runs[repeat]);
   const results = runs.flatMap(({ result }) => result ?? []);
   const [first] = results;
   const failed = runs.find(({ result }) => result === undefined);
   const routerIntroduced = Math.max(0, ...results.map((result) => result.routerIntroduced));
   const internalLegality = [...new Set(results.flatMap((result) => result.internalLegality))];
-  const differs = results.some(({ sha256 }) => sha256 !== first?.sha256);
+  const differs = new Set(runs.slice(0, repeat).flatMap(({ result }) => result?.sha256 ?? [])).size > 1;
   const isComplete = failed === undefined && results.every(({ status, unrouted }) => status === 'complete' && unrouted === 0);
   return {
     board,
     status: failed !== undefined ? (failed.status === 'timeout' ? 'timeout' : 'crash') : isComplete ? 'complete' : 'partial',
-    clean: isComplete && routerIntroduced === 0 && internalLegality.length === 0 && !differs,
+    clean: isComplete && routerIntroduced === 0 && internalLegality.length === 0 && !differs && viaWorker !== 'differs',
     seconds: Math.max(...runs.map(({ seconds }) => seconds)),
     unrouted: first?.unrouted ?? null,
     expansions: first?.expansions ?? null,
@@ -195,6 +206,13 @@ function recordOf(board: string, runs: readonly BoardOutcome<RouteResult>[]): Bo
     routerIntroduced,
     internalLegality,
     differs,
+    viaWorker,
     ...(failed === undefined ? {} : { error: failed.error ?? '' }),
   };
+}
+
+/** A run that fails on its own must fail with the same error through the worker protocol. */
+function compareOutcomes(direct: BoardOutcome<RouteResult> | undefined, viaWorker: BoardOutcome<RouteResult> | undefined): BoardRecord['viaWorker'] {
+  if (direct === undefined || viaWorker === undefined || direct.status === 'timeout' || viaWorker.status === 'timeout') return null;
+  return (direct.result?.sha256 ?? direct.error) === (viaWorker.result?.sha256 ?? viaWorker.error) ? 'same' : 'differs';
 }

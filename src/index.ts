@@ -8,5 +8,7 @@ export { UnsupportedBoardError } from './model/build-board.js';
 export type { RuleOptions } from './model/rules.js';
 export type { RouteProgress } from './router/route.js';
 export type { VerifyReport, Violation } from './verify/report.js';
+export { type AutorouterClient, createWorkerClient } from './worker/client.js';
+export { BusyError, type Request, type Response, type SerializableOptions } from './worker/protocol.js';
 
 export const VERSION = '0.0.1';
