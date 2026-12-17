@@ -6,6 +6,7 @@ import { type FinePoint, type Placement, mirrorLayerIndex, placeImagePoint } fro
 import { type Rotation, rotationFromDecimalDegrees } from '../geom/trig.js';
 import { MAX_COORD, decimalToFine, decimalToUnits } from '../geom/units.js';
 import type { Board, Component, Cutout, Hole, Layer, LayerId, Net, NetClass, NetId, Pad, Plane, RuleArea, ViaPadstack, Wiring } from './board.js';
+import { normaliseBoard } from './normalise.js';
 import { resolvePinRef } from './pin-refs.js';
 import { UNITS_PER_UM, findUnsupported, layerType, regionCorners, viaDiameter, viaPadstackNames } from './unsupported.js';
 
@@ -22,14 +23,16 @@ export class UnsupportedBoardError extends Error {
 
 const isError = ({ severity }: Diagnostic): boolean => severity === 'error';
 
-/** Builds the board that a DSN describes. Never throws; `board` is absent iff an error diagnostic is present. */
+/** Builds the normalised board that a DSN describes. Never throws; `board` is absent iff an error diagnostic is present. */
 export function buildBoard(document: DsnDocument): { board?: Board; diagnostics: Diagnostic[] } {
   const unsupported = findUnsupported(document);
   if (unsupported.some(isError)) return { diagnostics: unsupported };
   const log = new Log();
-  const board = assemble(document, log);
+  const raw = assemble(document, log);
   const diagnostics = [...unsupported, ...log.diagnostics];
-  return diagnostics.some(isError) ? { diagnostics } : { board, diagnostics };
+  if (diagnostics.some(isError)) return { diagnostics };
+  const normalised = normaliseBoard(raw);
+  return { board: normalised.board, diagnostics: [...diagnostics, ...normalised.diagnostics] };
 }
 
 /**
