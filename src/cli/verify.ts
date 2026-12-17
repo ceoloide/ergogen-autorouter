@@ -1,27 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { type RuleOptions, type Violation, verifyDsn, verifySes } from '../index.js';
-import { UsageError, lengthFlag, readArgs } from './args.js';
+import { type Violation, verifyDsn, verifySes } from '../index.js';
+import { RULE_FLAGS, UsageError, readArgs, ruleOptions } from './args.js';
 
 /** Verifies a DSN, or an SES with its DSN. Returns 0 iff nothing is unrouted and no violation is router-introduced. */
 export function verify(args: readonly string[]): number {
-  const { flags, positionals } = readArgs(args, {
-    'edge-clearance': { type: 'string' },
-    'hole-clearance': { type: 'string' },
-    'min-neck-width': { type: 'string' },
-    json: { type: 'boolean' },
-  });
+  const { flags, positionals } = readArgs(args, { ...RULE_FLAGS, json: { type: 'boolean' } });
   const [dsnPath, sesPath, ...extra] = positionals;
   if (dsnPath === undefined || extra.length > 0) throw new UsageError('verify takes a DSN file and at most one SES file');
 
-  const edgeClearance = lengthFlag(flags, 'edge-clearance');
-  const holeClearance = lengthFlag(flags, 'hole-clearance');
-  const minNeckWidth = lengthFlag(flags, 'min-neck-width');
-  const options: RuleOptions = {
-    ...(edgeClearance === undefined ? {} : { edgeClearance }),
-    ...(holeClearance === undefined ? {} : { holeClearance }),
-    ...(minNeckWidth === undefined ? {} : { minNeckWidth }),
-  };
-
+  const options = ruleOptions(flags);
   const dsn = readFileSync(dsnPath, 'utf8');
   const report = sesPath === undefined ? verifyDsn(dsn, options) : verifySes(dsn, readFileSync(sesPath, 'utf8'), options);
   if (flags['json'] === true) {
