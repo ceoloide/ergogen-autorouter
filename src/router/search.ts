@@ -1,0 +1,317 @@
+import { sqDist } from '../geom/point.js';
+import type { NetId } from '../model/board.js';
+import type { EntrySegment } from './access.js';
+import type { RouterContext } from './context.js';
+import type { Lattice } from './lattice.js';
+import { type PathStep, type RoutedConnection, entryAt } from './routed.js';
+import { viaLegal, wireLegal } from './static-maps.js';
+
+/**
+ * Where a path may start or end: at a node in copper of the net, or at the pad of an entry segment, by way of the
+ * segment. A source and a target at the same node are joined there without a wire, so that node need not be legal.
+ */
+export type Endpoint =
+  | { readonly kind: 'node'; readonly layerSlot: number; readonly column: number }
+  /** `entry` is an index into `Access.entries`. */
+  | { readonly kind: 'entry'; readonly entry: number };
+
+/** The price of a path. Every cost is an integer. */
+export interface CostModel {
+  /** The base cost of a via. */
+  readonly via: number;
+  /**
+   * The cost of a step with this base cost to a place that `occupancy` foreign nets keep others away from. It must
+   * not be below `base`, or the path that is found may not be the cheapest. `Infinity` forbids the step.
+   */
+  step(base: number, occupancy: number, history: number): number;
+}
+
+/** The base cost of a step along an axis. */
+const ORTHOGONAL = 10;
+/** The base cost of a step at 45°. */
+const DIAGONAL = 14;
+
+/** Keeps the clearance to every routed net. */
+export const HARD_BLOCK: CostModel = {
+  via: 20 * ORTHOGONAL,
+  step: (base, occupancy) => (occupancy > 0 ? Infinity : base),
+};
+
+export interface SearchRequest {
+  readonly net: NetId;
+  readonly sources: readonly Endpoint[];
+  readonly targets: readonly Endpoint[];
+  /** The nodes that the path may use, as node indices like those of `Lattice`, limits included. Endpoints outside do not count. */
+  readonly window: { readonly ix0: number; readonly iy0: number; readonly ix1: number; readonly iy1: number };
+  /** How many nodes the search may expand before it gives up. */
+  readonly maxExpansions: number;
+}
+
+/** The 8 in-plane moves. The order is part of the result: it decides between paths of the same cost. */
+const MOVES = [
+  { dx: 1, dy: 0, base: ORTHOGONAL },
+  { dx: -1, dy: 0, base: ORTHOGONAL },
+  { dx: 0, dy: 1, base: ORTHOGONAL },
+  { dx: 0, dy: -1, base: ORTHOGONAL },
+  { dx: 1, dy: 1, base: DIAGONAL },
+  { dx: 1, dy: -1, base: DIAGONAL },
+  { dx: -1, dy: 1, base: DIAGONAL },
+  { dx: -1, dy: -1, base: DIAGONAL },
+] as const;
+
+// How a node was reached: 0 as a source, 1 to 8 by a move, and from 9 by a via from layer slot 0, 1 and so on.
+const FROM_SOURCE = 0;
+const FROM_MOVE = 1;
+const FROM_VIA = FROM_MOVE + MOVES.length;
+
+/** The cost of a node that has not been reached. No step can lead to a node at this cost or a higher one. */
+const UNREACHED = 2 ** 32 - 1;
+
+/** The cheapest endpoint at a node. */
+interface Terminal {
+  /** Of the entry segment; 0 without one. */
+  readonly cost: number;
+  readonly entry: number | null;
+}
+
+/** The cheapest known way to connect a source and a target. */
+interface Goal {
+  readonly cost: number;
+  /** Where the path ends. */
+  readonly node: number;
+  /** Whether a source is there as well, so that the path has no other node. */
+  readonly isMeeting: boolean;
+}
+
+/**
+ * The cheapest legal connection from any source to any target, by A*. Nodes of the same estimated total cost are
+ * expanded in a fixed order, so the result depends on the arguments only. `connection` is null if there is none
+ * inside the window, or if it takes more than `maxExpansions`.
+ *
+ * Throws `RangeError` for a net without a wire profile, and for an endpoint that does not exist or is an entry
+ * segment of another net.
+ */
+export function findPath(context: RouterContext, request: SearchRequest, cost: CostModel): { connection: RoutedConnection | null; expansions: number } {
+  const { profiles, lattice, maps, occupancy } = context;
+  const { net, maxExpansions } = request;
+  const wireProfile = profiles.wireOf(net);
+  const viaProfile = profiles.viaOf(net);
+  if (wireProfile < 0) throw new RangeError(`net ${net} has no wire profile`);
+
+  // The window in columns and rows of the lattice, counted from 0.
+  const left = Math.max(0, request.window.ix0 - lattice.ix0);
+  const bottom = Math.max(0, request.window.iy0 - lattice.iy0);
+  const width = Math.min(lattice.nx, request.window.ix1 - lattice.ix0 + 1) - left;
+  const height = Math.min(lattice.ny, request.window.iy1 - lattice.iy0 + 1) - bottom;
+  if (width <= 0 || height <= 0) return { connection: null, expansions: 0 };
+
+  // The search numbers the nodes of the window by x, then y, then layer slot.
+  const layerSize = width * height;
+  const slotCount = lattice.layers.length;
+  const columnAt = (x: number, y: number): number => (bottom + y) * lattice.nx + left + x;
+  const xOf = (node: number): number => node % width;
+  const yOf = (node: number): number => Math.floor((node % layerSize) / width);
+  const stepAt = (node: number): PathStep => ({ layerSlot: Math.floor(node / layerSize), column: columnAt(xOf(node), yOf(node)) });
+
+  // The history is 0 in every cost, because none is kept yet.
+  const wireCost = (base: number, layerSlot: number, column: number): number =>
+    wireLegal(maps, net, wireProfile, layerSlot, column) ? cost.step(base, occupancy.wire(wireProfile, layerSlot, column), 0) : Infinity;
+  /** The cost of a via that a wire leaves on the layer. The same nets may be too close to both, so they are not added up. */
+  const viaCost = (layerSlot: number, column: number): number =>
+    viaLegal(maps, net, viaProfile, column) && wireLegal(maps, net, wireProfile, layerSlot, column)
+      ? cost.step(cost.via, Math.max(occupancy.via(viaProfile, column), occupancy.wire(wireProfile, layerSlot, column)), 0)
+      : Infinity;
+
+  const terminalsAt = (endpoints: readonly Endpoint[]): Map<number, Terminal> => {
+    const terminals = new Map<number, Terminal>();
+    for (const endpoint of endpoints) {
+      const { layerSlot, column, ...terminal } = locate(endpoint, context, net, cost);
+      const x = (column % lattice.nx) - left;
+      const y = Math.floor(column / lattice.nx) - bottom;
+      if (x < 0 || x >= width || y < 0 || y >= height) continue;
+      const node = layerSlot * layerSize + y * width + x;
+      if (terminal.cost < (terminals.get(node)?.cost ?? Infinity)) terminals.set(node, terminal);
+    }
+    return terminals;
+  };
+  const sources = terminalsAt(request.sources);
+  const targets = terminalsAt(request.targets);
+  if (sources.size === 0 || targets.size === 0) return { connection: null, expansions: 0 };
+  const estimate = estimator(
+    [...targets.keys()].map((node) => ({ slot: Math.floor(node / layerSize), x: xOf(node), y: yOf(node) })),
+    cost.via,
+  );
+
+  // 5 bytes per node of the window, of the 7 that ARCHITECTURE section 3.4 allows per node of the lattice.
+  const costs = new Uint32Array(slotCount * layerSize).fill(UNREACHED);
+  const cameFrom = new Uint8Array(slotCount * layerSize);
+  const open = new OpenSet();
+  const reach = (node: number, x: number, y: number, layerSlot: number, nodeCost: number, from: number): void => {
+    if (nodeCost >= (costs[node] ?? 0)) return;
+    costs[node] = nodeCost;
+    cameFrom[node] = from;
+    open.push({ total: nodeCost + estimate(x, y, layerSlot), cost: nodeCost, node });
+  };
+
+  /** Each is cheaper than the one before. */
+  const goals: Goal[] = [];
+  /** A goal is in the open set like a node, numbered after all others. */
+  const goalNode = slotCount * layerSize;
+  const reachGoal = (goal: Goal): void => {
+    if (goal.cost >= (goals.at(-1)?.cost ?? Infinity)) return;
+    goals.push(goal);
+    open.push({ total: goal.cost, cost: goal.cost, node: goalNode });
+  };
+
+  for (const [node, source] of sources) {
+    const target = targets.get(node);
+    if (target !== undefined) reachGoal({ cost: source.cost + target.cost, node, isMeeting: true });
+    const { layerSlot, column } = stepAt(node);
+    reach(node, xOf(node), yOf(node), layerSlot, source.cost + wireCost(ORTHOGONAL, layerSlot, column), FROM_SOURCE);
+  }
+
+  let expansions = 0;
+  for (let next = open.pop(); next !== undefined; next = open.pop()) {
+    const { node, cost: nodeCost } = next;
+    if (node === goalNode) break;
+    if (nodeCost > (costs[node] ?? 0)) continue; // It was reached at a lower cost since.
+    if (expansions >= maxExpansions) return { connection: null, expansions };
+    expansions += 1;
+
+    const target = targets.get(node);
+    if (target !== undefined) reachGoal({ cost: nodeCost + target.cost, node, isMeeting: false });
+    const layerSlot = Math.floor(node / layerSize);
+    const [x, y] = [xOf(node), yOf(node)];
+    MOVES.forEach(({ dx, dy, base }, move) => {
+      const [toX, toY] = [x + dx, y + dy];
+      if (toX < 0 || toX >= width || toY < 0 || toY >= height) return;
+      const to = node + dy * width + dx;
+      if (nodeCost + base >= (costs[to] ?? 0)) return; // Saves the lookups. The cost of a step is not below its base.
+      reach(to, toX, toY, layerSlot, nodeCost + wireCost(base, layerSlot, columnAt(toX, toY)), FROM_MOVE + move);
+    });
+    for (let toSlot = 0; toSlot < slotCount; toSlot++) {
+      if (toSlot === layerSlot) continue;
+      const to = node + (toSlot - layerSlot) * layerSize;
+      if (nodeCost + cost.via >= (costs[to] ?? 0)) continue;
+      reach(to, x, y, toSlot, nodeCost + viaCost(toSlot, columnAt(x, y)), FROM_VIA + layerSlot);
+    }
+  }
+  const goal = goals.at(-1);
+  if (goal === undefined) return { connection: null, expansions };
+
+  let { node } = goal;
+  const endEntry = targets.get(node)?.entry ?? null;
+  const steps = [stepAt(node)];
+  for (let from = cameFrom[node]; !goal.isMeeting && from !== undefined && from !== FROM_SOURCE; from = cameFrom[node]) {
+    const move = MOVES[from - FROM_MOVE];
+    node = move === undefined ? (from - FROM_VIA) * layerSize + (node % layerSize) : node - move.dy * width - move.dx;
+    steps.push(stepAt(node));
+  }
+  return { connection: { net, steps: steps.reverse(), startEntry: sources.get(node)?.entry ?? null, endEntry, planeDrop: false }, expansions };
+}
+
+/** The node of an endpoint and the cost of its entry segment. */
+function locate(endpoint: Endpoint, { lattice, access, occupancy }: RouterContext, net: NetId, cost: CostModel): PathStep & Terminal {
+  if (endpoint.kind === 'node') {
+    const { layerSlot, column } = endpoint;
+    if (lattice.layers[layerSlot] === undefined || !(column >= 0 && column < lattice.nx * lattice.ny)) {
+      throw new RangeError(`the lattice has no column ${column} in layer slot ${layerSlot}`);
+    }
+    return { layerSlot, column, cost: 0, entry: null };
+  }
+  const { entry } = endpoint;
+  const segment = entryAt(access.entries, entry);
+  if (segment.net !== net) throw new RangeError(`entry segment ${entry} is of net ${segment.net}, not ${net}`);
+  return {
+    layerSlot: lattice.layers.indexOf(segment.layer),
+    column: segment.column,
+    cost: cost.step(entryBase(segment, lattice), occupancy.entry(entry), 0),
+    entry,
+  };
+}
+
+/** An entry segment costs what its length costs along an axis. */
+const entryBase = ({ anchor, end }: EntrySegment, { pitch }: Lattice): number => Math.round((ORTHOGONAL * Math.sqrt(sqDist(anchor, end))) / pitch);
+
+/**
+ * A lower bound on the cost from a place to the nearest target: the octile distance to the box around the targets
+ * of a layer, and a via if that is another layer.
+ */
+function estimator(
+  targets: readonly { readonly slot: number; readonly x: number; readonly y: number }[],
+  via: number,
+): (x: number, y: number, layerSlot: number) => number {
+  const boxes = new Map<number, { minX: number; minY: number; maxX: number; maxY: number }>();
+  for (const { slot, x, y } of targets) {
+    const box = boxes.get(slot) ?? { minX: x, minY: y, maxX: x, maxY: y };
+    boxes.set(slot, {
+      minX: Math.min(box.minX, x),
+      minY: Math.min(box.minY, y),
+      maxX: Math.max(box.maxX, x),
+      maxY: Math.max(box.maxY, y),
+    });
+  }
+  const list = [...boxes].map(([slot, box]) => ({ slot, ...box }));
+  return (x, y, layerSlot) => {
+    let least = Infinity;
+    for (const { slot, minX, minY, maxX, maxY } of list) {
+      const dx = Math.max(minX - x, 0, x - maxX);
+      const dy = Math.max(minY - y, 0, y - maxY);
+      const distance = ORTHOGONAL * Math.max(dx, dy) + (DIAGONAL - ORTHOGONAL) * Math.min(dx, dy);
+      least = Math.min(least, slot === layerSlot ? distance : distance + via);
+    }
+    return least;
+  };
+}
+
+interface OpenNode {
+  /** The cost of the node and the estimate from there. */
+  readonly total: number;
+  readonly cost: number;
+  readonly node: number;
+}
+
+/** A total order on the entries of the open set: no two have the same cost and node. Deeper nodes go first. */
+const isBefore = (a: OpenNode, b: OpenNode): boolean =>
+  a.total !== b.total ? a.total < b.total : a.cost !== b.cost ? a.cost > b.cost : a.node < b.node;
+
+/** A binary heap. */
+class OpenSet {
+  private readonly heap: OpenNode[] = [];
+
+  push(item: OpenNode): void {
+    const { heap } = this;
+    let index = heap.length;
+    while (index > 0) {
+      const parentIndex = (index - 1) >> 1;
+      const parent = heap[parentIndex];
+      if (parent === undefined || !isBefore(item, parent)) break;
+      heap[index] = parent;
+      index = parentIndex;
+    }
+    heap[index] = item;
+  }
+
+  /** Removes the first entry. */
+  pop(): OpenNode | undefined {
+    const { heap } = this;
+    const first = heap[0];
+    const last = heap.pop();
+    if (last === undefined || heap.length === 0) return first;
+    let index = 0;
+    for (;;) {
+      let childIndex = 2 * index + 1;
+      let child = heap[childIndex];
+      const right = heap[childIndex + 1];
+      if (child !== undefined && right !== undefined && isBefore(right, child)) {
+        childIndex += 1;
+        child = right;
+      }
+      if (child === undefined || !isBefore(child, last)) break;
+      heap[index] = child;
+      index = childIndex;
+    }
+    heap[index] = last;
+    return first;
+  }
+}

@@ -1,0 +1,35 @@
+(pcb necked.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  9000 0  9000 -8000  0 -8000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Finger c1 2201 -3000)
+      (pin Finger a1 2601 -3000)
+      (pin Finger b1 3001 -3000)
+      (pin Finger c2 3401 -3000)
+      (pin Round a2 7500 -2000)
+      (pin Round b2 7500 -6000)
+    )
+    (padstack Finger (shape (rect F.Cu -100 -750 100 750)) (attach off))
+    (padstack Round (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+    (net C (pins J1-c1 J1-c2))
+  )
+  (wiring
+  )
+)
