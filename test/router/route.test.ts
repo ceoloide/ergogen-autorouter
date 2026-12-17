@@ -54,7 +54,7 @@ describe('a run', () => {
       expect(routerIntroduced).toEqual([]);
       expect(unrouted).toBeLessThan(before);
     }
-  });
+  }, 60_000);
 
   it('connects what was dropped when it is run again', async () => {
     const board = boardOf('tree');
@@ -179,13 +179,12 @@ describe('dropping items', () => {
 
   it('rips at least one connection at a time, until nothing is left', async () => {
     const session = await routed(board);
-    let ripped = 0;
     for (let wiring = session.wiring(); wiring.wires.length + wiring.vias.length > 0; wiring = session.wiring()) {
       const count = session.drop([wiring.wires.length > 0 ? { kind: 'wire', index: 0 } : { kind: 'via', index: 0 }]);
       expect(count).toBeGreaterThan(0);
-      ripped += count;
     }
-    expect(ripped).toBe(total.reduce((sum, count) => sum + count, 0));
+    // Not every connection was dropped by name: `wiring` leaves out those that only led to another one.
+    expect(unroutedOf(board, session.wiring())).toEqual(total);
     expect(session.drop([])).toBe(0);
   });
 

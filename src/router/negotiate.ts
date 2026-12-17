@@ -1,0 +1,95 @@
+import type { RouterContext } from './context.js';
+import type { Lattice } from './lattice.js';
+import type { PathStep, RoutedConnection } from './routed.js';
+import { type CostModel, VIA_COST } from './search.js';
+
+// Negotiated congestion after McMurchie and Ebeling (PathFinder, 1995): a net may use the place of another at a
+// price, and the price rises from pass to pass until every place is left to the net that needs it most.
+
+/** The fixed point of the pressure. */
+const ONE = 256;
+
+/**
+ * The price (base + history) * (1 + pressure * occupancy). The pressure is rounded to 1/256, and the price down to an
+ * integer. `pressure` must not be negative.
+ */
+export function negotiatedCost(pressure: number): CostModel {
+  const perNet = Math.round(pressure * ONE);
+  return { via: VIA_COST, step: (base, occupancy, history) => Math.floor(((base + history) * (ONE + perNet * occupancy)) / ONE) };
+}
+
+/** From the start, it costs more to cross a wire than to go under it with two vias. */
+const FIRST_PRESSURE = 16;
+const PRESSURE_GROWTH = 1.1;
+/** Keeps the cost of a path far below the greatest that a search can handle. */
+const MAX_PRESSURE = 64;
+
+/** The pressure of a pass. The first pass is 1. */
+export function pressureOf(pass: number): number {
+  let pressure = FIRST_PRESSURE;
+  for (let grown = 1; grown < pass && pressure < MAX_PRESSURE; grown++) pressure *= PRESSURE_GROWTH;
+  return Math.min(pressure, MAX_PRESSURE);
+}
+
+/** What one conflict adds to the history of a node: as much as a step along an axis costs. */
+const HISTORY_PER_CONFLICT = 10;
+
+/** The places of a connection that other nets keep it away from. */
+interface Crowded {
+  /** Indices into `Access.entries`. */
+  readonly entries: readonly number[];
+  readonly nodes: readonly PathStep[];
+  /** The columns of vias. */
+  readonly vias: readonly number[];
+}
+
+/** The net of the connection must be counted by the occupancy. */
+function crowdedPlaces({ profiles, occupancy }: RouterContext, { net, steps, startEntry, endEntry }: RoutedConnection): Crowded {
+  const [wireProfile, viaProfile] = [profiles.wireOf(net), profiles.viaOf(net)];
+  const entries = [startEntry, endEntry].filter((entry) => entry !== null).filter((entry) => occupancy.entry(entry) > 0);
+  if (steps.length < 2) return { entries, nodes: [], vias: [] }; // Two endpoints that meet. No wire passes the node.
+  // The net itself is one of those that are counted at its own nodes and vias.
+  const nodes = steps.filter(({ layerSlot, column }) => occupancy.wire(wireProfile, layerSlot, column) > 1);
+  const vias = steps
+    .filter(({ layerSlot }, index) => index > 0 && steps[index - 1]?.layerSlot !== layerSlot)
+    .map(({ column }) => column)
+    .filter((column) => occupancy.via(viaProfile, column) > 1);
+  return { entries, nodes, vias };
+}
+
+/**
+ * At how many of its places a connection is too close to other nets. It is in conflict if that is not 0. Its net must
+ * be counted by the occupancy.
+ */
+export function conflictsOf(context: RouterContext, connection: RoutedConnection): number {
+  const { entries, nodes, vias } = crowdedPlaces(context, connection);
+  return entries.length + nodes.length + vias.length;
+}
+
+/**
+ * Makes the places where a connection is too close to other nets more expensive for good, and the nodes around them
+ * as well. Otherwise the nets would move their conflict by a single node in every pass.
+ */
+export function recordConflict(context: RouterContext, connection: RoutedConnection): void {
+  const { profiles, lattice, occupancy } = context;
+  const { history } = occupancy;
+  const { entries, nodes, vias } = crowdedPlaces(context, connection);
+  for (const entry of entries) history.addEntry(entry, HISTORY_PER_CONFLICT);
+  for (const layerSlot of lattice.layers.keys()) {
+    const columns = nodes.filter((node) => node.layerSlot === layerSlot).map(({ column }) => column);
+    for (const column of columnsAround(lattice, columns)) history.addWire(profiles.wireOf(connection.net), layerSlot, column, HISTORY_PER_CONFLICT);
+  }
+  for (const column of columnsAround(lattice, vias)) history.addVia(profiles.viaOf(connection.net), column, HISTORY_PER_CONFLICT);
+}
+
+/** The columns at most a track of the finest class away from one of `columns`, along both axes. */
+function columnsAround({ nx, ny, k }: Lattice, columns: readonly number[]): ReadonlySet<number> {
+  const around = new Set<number>();
+  for (const column of columns) {
+    const [x, y] = [column % nx, Math.floor(column / nx)];
+    for (let toY = Math.max(0, y - k); toY <= Math.min(ny - 1, y + k); toY++) {
+      for (let toX = Math.max(0, x - k); toX <= Math.min(nx - 1, x + k); toX++) around.add(toY * nx + toX);
+    }
+  }
+  return around;
+}

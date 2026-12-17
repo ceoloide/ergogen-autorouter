@@ -15,11 +15,11 @@ import { verifyBoard } from './verify/verify.js';
 export interface AutorouteOptions extends RuleOptions {
   /** Only decides the order in which to route nets that are alike. Default: 1. */
   seed?: number;
-  /** How often to go over the nets. Default: until that no longer helps. */
+  /** How often to go over the nets at most. Default: 100. */
   maxPasses?: number;
-  /** How many lattice nodes all searches together may expand. Default: no limit. */
+  /** How many lattice nodes all searches together may expand. Default: 400 million. */
   effortLimit?: number;
-  /** Checked between two searches. The result then depends on the speed of the machine. Default: no limit. */
+  /** Checked every few milliseconds. The result then depends on the speed of the machine. Default: no limit. */
   timeLimitMs?: number;
   /** A larger board gets a coarser lattice. Default: 24 million. */
   maxLatticeNodes?: number;
@@ -31,7 +31,10 @@ export interface AutorouteResult {
   ses: string;
   /** `complete` iff `report.unrouted` is 0. */
   status: 'complete' | 'partial';
-  /** `converged` if more effort would not have added a connection, also if some are missing. */
+  /**
+   * `converged` if no two nets were in each other's way at the end, or if their number did not go down for many passes.
+   * Either way, more effort would hardly have added a connection, also if some are missing.
+   */
   stoppedBy: 'converged' | 'passes' | 'effort' | 'time';
   /** What `verifySes` reports for `ses` with the same rules. */
   report: VerifyReport;
@@ -39,6 +42,8 @@ export interface AutorouteResult {
   stats: { passes: number; expansions: number; pitchNm: number };
 }
 
+const DEFAULT_MAX_PASSES = 100;
+const DEFAULT_EFFORT_LIMIT = 400e6;
 const DEFAULT_MAX_LATTICE_NODES = 24e6;
 
 /**
@@ -46,7 +51,8 @@ const DEFAULT_MAX_LATTICE_NODES = 24e6;
  * `stoppedBy` is `time`. It has no violation that the router introduced: connections with one are removed, and are
  * then missing from the result.
  *
- * Rejects with `DsnParseError`, `UnsupportedBoardError`, or a `DOMException` named `AbortError` if `signal` is aborted.
+ * Rejects with `DsnParseError`, `UnsupportedBoardError`, a `RangeError` if `maxLatticeNodes` is below the number of
+ * routable layers, or a `DOMException` named `AbortError` if `signal` is aborted.
  */
 export async function autoroute(dsn: string, options: AutorouteOptions = {}): Promise<AutorouteResult> {
   const clock = startClock(options.signal);
@@ -54,8 +60,8 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
   const { board, diagnostics: warnings } = loadBoard(dsn);
   const session = createRouteSession(board, resolveRules(board, options), netConnectivity(board, EMPTY_WIRING), {
     seed: options.seed ?? DEFAULT_SEED,
-    maxPasses: options.maxPasses ?? Infinity,
-    effortLimit: options.effortLimit ?? Infinity,
+    maxPasses: options.maxPasses ?? DEFAULT_MAX_PASSES,
+    effortLimit: options.effortLimit ?? DEFAULT_EFFORT_LIMIT,
     timeLimitMs: options.timeLimitMs ?? null,
     maxLatticeNodes: options.maxLatticeNodes ?? DEFAULT_MAX_LATTICE_NODES,
   });
