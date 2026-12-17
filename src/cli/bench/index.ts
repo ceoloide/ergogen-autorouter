@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { UsageError, readArgs, textFlag } from '../args.js';
+import { accessCommand } from './access.js';
 import { calibrateCommand } from './calibrate.js';
 import { type BenchCommand, PATH_FLAGS } from './command.js';
 import { isSetName, manifestCommand } from './manifest.js';
@@ -11,6 +12,7 @@ const COMMANDS: ReadonlyMap<string, BenchCommand> = new Map([
   ['manifest', manifestCommand],
   ['parse', parseCommand],
   ['calibrate', calibrateCommand],
+  ['access', accessCommand],
 ]);
 
 /** Runs a bench command and writes its summary to `<out>/<command>[-<set>].json`. Returns 0 iff its gate is met. */

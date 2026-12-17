@@ -1,0 +1,32 @@
+(pcb too-narrow.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  8000 0  8000 -6000  0 -6000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Finger a1 3051 -2000)
+      (pin Finger b1 2751 -2000)
+      (pin Finger b2 3351 -2000)
+      (pin Round a2 6500 -4500)
+    )
+    (padstack Finger (shape (rect F.Cu -50 -750 50 750)) (attach off))
+    (padstack Round (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+  )
+  (wiring
+  )
+)

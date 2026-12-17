@@ -41,7 +41,7 @@ interface Probe {
 const ownerOf = (net: NetId | null): number => (net === null ? BLOCKED : net + 1);
 
 /** Planes are not among the items, because a plane does not obstruct other nets. */
-function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas }: Board, rules: Rules): Item[] {
+export function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas }: Board, rules: Rules): Item[] {
   const copper = (rule: ClearanceItem, layer: LayerId | null, shape: Shape): Item => ({
     shape,
     layer,
