@@ -1,0 +1,29 @@
+(pcb wiring.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  50000 0  50000 -50000  0 -50000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (library
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+    (padstack Old (shape (circle F.Cu 900)) (shape (circle B.Cu 900)) (attach off))
+  )
+  (network
+    (net SIG)
+    (class Default SIG (circuit (use_via Via)) (rule (width 200) (clearance 200)))
+  )
+  (wiring
+    (wire (path F.Cu 250  1000 -1000  2000.05 -1000  3000.15 -2000.04)(net SIG)(type route))
+    (wire (path B.Cu 200  1000 -1000  2000 -1000)(net SIG)(type protect))
+    (wire (path B.Cu 150  5000 -5000  6000 -5000)(net SIG)(type fix))
+    (wire (path F.Cu 100  7000 -5000  8000 -5000))
+    (via Via  3000.15 -2000.04 (net SIG)(type route))
+    (via Old  9000 -9000 (net Elsewhere)(type protect))
+    (via Via  9500 -9500)
+  )
+)

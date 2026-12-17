@@ -1,0 +1,48 @@
+(pcb pads.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.8")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer In1.Cu (type signal))
+    (layer In2.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  50000 0  50000 -50000  0 -50000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Shapes
+      (place F0 10000 -20000 front 0)
+      (place F90 10000 -20000 front 90)
+      (place F15 10000 -20000 front 15)
+      (place B0 10000 -20000 back 0)
+      (place B90 10000 -20000 back 90)
+      (place B15 10000 -20000 back 15)
+    )
+  )
+  (library
+    (image Shapes
+      (pin Circle (rotate 90) circle 1000 0)
+      (pin Oval oval 0 2000)
+      (pin Dot dot -3000 0)
+      (pin Rect (rotate 90) rect -1000 -500)
+      (pin Polygon (rotate 15) polygon 2000 1000)
+    )
+    (padstack Circle (shape (circle F.Cu 1000 100 50)) (attach off))
+    (padstack Oval (shape (path F.Cu 600 -300 0 500 0)) (shape (path In1.Cu 400 -300 0 500 0)) (attach off))
+    (padstack Dot (shape (path B.Cu 800.1 0 0 0 0)) (attach off))
+    (padstack Rect (shape (rect F.Cu -400 -200 600 200)) (attach off))
+    (padstack Polygon (shape (polygon F.Cu 0  0 0  500 0  0 300  0 0)) (attach off))
+    (padstack Via
+      (shape (circle F.Cu 600)) (shape (circle In1.Cu 600)) (shape (circle In2.Cu 600)) (shape (circle B.Cu 600))
+      (attach off)
+    )
+  )
+  (network)
+)

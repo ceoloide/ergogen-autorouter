@@ -1,0 +1,21 @@
+(pcb role-power-with-plane.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer Inner (type power))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  10000 0  10000 -10000  0 -10000  0 0))
+    (plane GND (polygon Inner 0  0 0  10000 0  10000 -10000  0 -10000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (library
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle Inner 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net GND)
+    (class Default GND (circuit (use_via Via)) (rule (width 200) (clearance 200)))
+  )
+)
