@@ -1,0 +1,52 @@
+(session "C:\boards\two words (v1)\wired.dsn"
+  (base_design "C:\boards\two words (v1)\wired.dsn")
+  (placement
+    (resolution um 10)
+    (component "lib:R_0603"
+      (place R1 100000 -100000 front 0)
+      (place "Gnd-Via_84" 120005 -100000 back 15.5)
+    )
+    (component ""
+      (place U7 200000 -200000 front 270)
+    )
+  )
+  (was_is)
+  (routes
+    (resolution um 10)
+    (parser
+      (host_cad "KiCad's Pcbnew")
+      (host_version 10.0.8)
+    )
+    (library_out
+      (padstack "Via[0-2]_600:300_um"
+        (shape (circle F.Cu 6000 0 0))
+        (shape (circle "Ground plane" 6000 0 0))
+        (shape (circle B.Cu 6000 0 0))
+        (attach off)
+      )
+      (padstack Old
+        (shape (circle F.Cu 9005 0 0))
+        (shape (circle "Ground plane" 9005 0 0))
+        (shape (circle B.Cu 9005 0 0))
+        (attach off)
+      )
+    )
+    (network_out
+      (net "Net-(R1-Pad2)"
+        (wire (path F.Cu 1500 50000 -50000 60000 -50000) (type protect))
+        (wire (path F.Cu 2000 60000 -50000 70000 -50000 70000 -60000))
+        (wire (path B.Cu 2000 1 2 3 4))
+        (via "Via[0-2]_600:300_um" 70000 -60000)
+      )
+      (net GND
+        (wire (path B.Cu 2500 10000 -10000 20000 -10000 30002 -20000) (type protect))
+        (wire (path B.Cu 2000 30002 -20000 -5 0))
+        (via Old 30002 -20000 (type protect))
+      )
+      (net ""
+        (wire (path F.Cu 1000 70000 -50000 80000 -50000) (type protect))
+        (via Old 95000 -95000 (type protect))
+      )
+    )
+  )
+)

@@ -1,0 +1,50 @@
+(pcb "C:\boards\two words (v1)\wired.dsn"
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.8")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer "Ground plane" (type power))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  50000 0  50000 -50000  0 -50000  0 0))
+    (via "Via[0-2]_600:300_um" Unused)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component lib:R_0603
+      (place R1 10000 -10000 front 0 (PN 4.7k))
+      (place "Gnd-Via_84" 12000.5 -10000 back 15.5 (PN "NodeMCU1.0(ESP-12E)"))
+    )
+    (component ""
+      (place U7 20000 -20000 front 270)
+    )
+  )
+  (library
+    (image lib:R_0603 (pin Pad 1 -800 0) (pin Pad 2 800 0))
+    (image "" (pin Pad 1 0 0))
+    (padstack Pad (shape (circle F.Cu 500)) (attach off))
+    (padstack Unused (shape (circle F.Cu 700)) (shape (circle "Ground plane" 700)) (shape (circle B.Cu 700)) (attach off))
+    (padstack "Via[0-2]_600:300_um"
+      (shape (circle F.Cu 600)) (shape (circle "Ground plane" 600)) (shape (circle B.Cu 600)) (attach off))
+    (padstack Old (shape (circle F.Cu 900.5)) (shape (circle "Ground plane" 900.5)) (shape (circle B.Cu 900.5)) (attach off))
+  )
+  (network
+    (net "Net-(R1-Pad2)" (pins R1-2))
+    (net GND (pins R1-1 U7-1))
+    (net NC)
+    (class Default "Net-(R1-Pad2)" GND NC
+      (circuit (use_via "Via[0-2]_600:300_um")) (rule (width 200) (clearance 200)))
+  )
+  (wiring
+    (wire (path B.Cu 250.04  1000 -1000  2000.05 -1000  3000.15 -2000.04)(net GND)(type route))
+    (wire (path F.Cu 100  7000 -5000  8000 -5000))
+    (wire (path F.Cu 150  5000 -5000  6000 -5000)(net "Net-(R1-Pad2)")(type fix))
+    (via Old  9500 -9500)
+    (via Old  3000.15 -2000.04 (net GND)(type protect))
+  )
+)
