@@ -143,7 +143,7 @@ const mayPass = (net: NetId, owner: number): boolean => owner === FREE || owner 
  * already becomes blocked, so the order of the claims does not matter. `reach` must be positive.
  */
 function claim(owners: Owners, lattice: Lattice, skeleton: Skeleton, reach: number, owner: number): void {
-  const { pitch, ix0, iy0, nx, ny } = lattice;
+  const { pitch, ix0, iy0, nx } = lattice;
 
   /** Claims the nodes of row `iy` from x = `from` to x = `to`, or those of them nearer than `reach` to `near`. */
   const claimRow = (iy: number, from: number, to: number, near?: Skeleton): void => {
@@ -156,47 +156,18 @@ function claim(owners: Owners, lattice: Lattice, skeleton: Skeleton, reach: numb
       owners[column] = current === FREE ? owner : BLOCKED;
     }
   };
-  const forEachRow = (from: number, to: number, visit: (iy: number, y: number) => void): void => {
-    const last = Math.min(iy0 + ny - 1, lastNode(to, pitch));
-    for (let iy = Math.max(iy0, firstNode(from, pitch)); iy <= last; iy++) visit(iy, iy * pitch);
-  };
 
   /** Claims around the segment ab, which may be a single point. */
   const claimAround = (a: Point, b: Point): void => {
     const segment: Skeleton = { kind: 'segment', a, b };
     const [low, high] = a.y <= b.y ? [a, b] : [b, a];
     const xAt = (y: number): number => low.x + ((y - low.y) * (high.x - low.x)) / (high.y - low.y);
-    forEachRow(low.y - reach, high.y + reach, (iy, y) => {
+    forEachRow(lattice, low.y - reach, high.y + reach, (iy, y) => {
       // The point of the segment that is nearest to a claimed node is within `reach` of it along either axis.
       const start = y - reach <= low.y ? low.x : xAt(y - reach);
       const end = y + reach >= high.y ? high.x : xAt(y + reach);
       claimRow(iy, Math.min(start, end) - reach, Math.max(start, end) + reach, segment);
     });
-  };
-
-  /**
-   * Claims the inside of a region, where the distance is 0, by its even-odd fill. Rounding can only misplace
-   * nodes on an edge, and those are claimed with the edge.
-   */
-  const claimInside = (rings: readonly Ring[], inverted: boolean): void => {
-    const crossings = new Map<number, number[]>();
-    forEachEdge(rings, (a, b) => {
-      forEachRow(Math.min(a.y, b.y), Math.max(a.y, b.y), (iy, y) => {
-        if (a.y > y === b.y > y) return;
-        const x = a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y);
-        const row = crossings.get(iy);
-        if (row === undefined) crossings.set(iy, [x]);
-        else row.push(x);
-      });
-    });
-    const claimRuns = (iy: number, ends: readonly number[]): void => {
-      ends.forEach((end, index) => {
-        if (index % 2 === 1) claimRow(iy, ends[index - 1] ?? end, end);
-      });
-    };
-    const sorted = (xs: readonly number[]): number[] => [...xs].sort((a, b) => a - b);
-    if (inverted) forEachRow(-Infinity, Infinity, (iy) => claimRuns(iy, [-Infinity, ...sorted(crossings.get(iy) ?? []), Infinity]));
-    else for (const [iy, xs] of crossings) claimRuns(iy, sorted(xs));
   };
 
   switch (skeleton.kind) {
@@ -205,9 +176,45 @@ function claim(owners: Owners, lattice: Lattice, skeleton: Skeleton, reach: numb
     case 'segment':
       return claimAround(skeleton.a, skeleton.b);
     case 'region':
-      claimInside(skeleton.rings, skeleton.inverted);
+      // Rounding can only misplace nodes on an edge, and those are claimed with the edge.
+      forEachRunInside(lattice, skeleton, claimRow);
       return forEachEdge(skeleton.rings, claimAround);
   }
+}
+
+/** Visits the rows of nodes from y = `from` to y = `to`. */
+function forEachRow({ pitch, iy0, ny }: Lattice, from: number, to: number, visit: (iy: number, y: number) => void): void {
+  const last = Math.min(iy0 + ny - 1, lastNode(to, pitch));
+  for (let iy = Math.max(iy0, firstNode(from, pitch)); iy <= last; iy++) visit(iy, iy * pitch);
+}
+
+/**
+ * Visits the runs inside a region, by its even-odd fill: from x = `from` to x = `to` on row `iy`. They may reach
+ * beyond the lattice. Rounding can put a node that is on an edge outside the run.
+ */
+export function forEachRunInside(
+  lattice: Lattice,
+  { rings, inverted }: Extract<Skeleton, { kind: 'region' }>,
+  visit: (iy: number, from: number, to: number) => void,
+): void {
+  const crossings = new Map<number, number[]>();
+  forEachEdge(rings, (a, b) => {
+    forEachRow(lattice, Math.min(a.y, b.y), Math.max(a.y, b.y), (iy, y) => {
+      if (a.y > y === b.y > y) return;
+      const x = a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y);
+      const row = crossings.get(iy);
+      if (row === undefined) crossings.set(iy, [x]);
+      else row.push(x);
+    });
+  });
+  const visitRuns = (iy: number, ends: readonly number[]): void => {
+    ends.forEach((end, index) => {
+      if (index % 2 === 1) visit(iy, ends[index - 1] ?? end, end);
+    });
+  };
+  const sorted = (xs: readonly number[]): number[] => [...xs].sort((a, b) => a - b);
+  if (inverted) forEachRow(lattice, -Infinity, Infinity, (iy) => visitRuns(iy, [-Infinity, ...sorted(crossings.get(iy) ?? []), Infinity]));
+  else for (const [iy, xs] of crossings) visitRuns(iy, sorted(xs));
 }
 
 function forEachEdge(rings: readonly Ring[], visit: (a: Point, b: Point) => void): void {

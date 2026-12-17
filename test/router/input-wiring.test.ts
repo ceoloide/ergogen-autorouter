@@ -54,7 +54,7 @@ describe('the on-net nodes in input wiring', () => {
             .map((column): OnNetNode => ({ net, layerSlot, column, item }));
         }),
       );
-      expect(access.onNet.filter(({ item }) => item.kind !== 'pad')).toEqual(expected);
+      expect([...access.onNet].filter(({ item }) => item.kind !== 'pad')).toEqual(expected);
       for (const { item } of expected) if (item.kind === 'input-wire' || item.kind === 'input-via') seen[item.kind] += 1;
     }
     expect(Math.min(...Object.values(seen))).toBeGreaterThan(100);
@@ -62,7 +62,7 @@ describe('the on-net nodes in input wiring', () => {
 
   it('are on every routable layer of an input via', () => {
     const { access } = contextOf(fixture('via'));
-    const slots = access.onNet.filter(({ item }) => item.kind === 'input-via').map(({ layerSlot }) => layerSlot);
+    const slots = [...access.onNet].filter(({ item }) => item.kind === 'input-via').map(({ layerSlot }) => layerSlot);
     expect(new Set(slots)).toEqual(new Set([0, 1]));
   });
 });
@@ -73,7 +73,7 @@ describe('an entry segment', () => {
     const pad = padNamed(board, 'a1').id;
     const entries = access.entries.filter((entry) => entry.pad === pad);
     const [wire] = wiringCopper(board);
-    expect(access.onNet.some(({ item }) => item.kind === 'input-wire' && item.index === 0)).toBe(true);
+    expect([...access.onNet].some(({ item }) => item.kind === 'input-wire' && item.index === 0)).toBe(true);
     expect(entries.length).toBeGreaterThan(0);
     for (const { endsIn, end } of entries) {
       expect(endsIn).toBe('own-copper');

@@ -2,11 +2,12 @@ import { contains, gap, intersects, pointSkeletonDistance } from '../geom/distan
 import { type Point, cross, dot, sqDist } from '../geom/point.js';
 import { type Shape, type Skeleton, capsule, circle } from '../geom/shapes.js';
 import { EPS, GUARD, roundHalfEven, umToUnits } from '../geom/units.js';
-import type { Board, LayerId, NetId, Pad, Wire } from '../model/board.js';
+import type { Board, LayerId, NetId, Pad } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
 import { type Lattice, type Span, collectSpans, columnOf, firstNode, lastNode } from './lattice.js';
+import { padInPlane, planeContains } from './planes.js';
 import type { Profiles } from './profiles.js';
-import { type StaticMaps, itemsOf, wireLegal } from './static-maps.js';
+import { type StaticMaps, forEachRunInside, itemsOf, wireLegal } from './static-maps.js';
 
 /** A node inside fixed copper of its net where a wire of the net may end. */
 export interface OnNetNode {
@@ -37,18 +38,23 @@ export interface EntrySegment {
 }
 
 /**
- * The best way to end a wire at a pad, on any layer. From the best to the worst:
+ * The best way to connect a pad, on any layer. From the best to the worst:
+ * - `in-plane`: the pad touches a plane of its net, on a routable layer or not, so it is connected to it already.
  * - `full-width-center`: a wire of the class width can run straight from the pad centre to an on-net node of the
  *   pad, or to the end of an entry segment.
  * - `on-net-node`: not so, but the pad has an on-net node.
- * - `necked-center`, `necked-edge`: only an entry segment reaches the pad, from this kind of anchor.
- * - `in-plane`, `necked-to-plane`: not produced yet.
+ * - `necked-to-plane`: only entry segments reach the pad, and one of them ends in a plane of the net.
+ * - `necked-center`, `necked-edge`: only entry segments from this kind of anchor reach the pad, and none ends in a plane.
  */
 export type AccessKind = 'full-width-center' | 'on-net-node' | 'necked-center' | 'necked-edge' | 'in-plane' | 'necked-to-plane' | 'none';
 
 export interface Access {
-  /** Those in pads by pad, then layer slot, then column. After them those in input wires, and then in input vias, in the same way. */
-  readonly onNet: readonly OnNetNode[];
+  /**
+   * Those in pads by pad, then layer slot, then column. After them those in input wires, then in input vias, and then
+   * in planes, in the same way. A plane can have millions, so only those in pads are stored, and each iteration finds
+   * the others anew.
+   */
+  readonly onNet: Iterable<OnNetNode>;
   /** By pad, then layer slot, then column. */
   readonly entries: readonly EntrySegment[];
   /** One per pad of a net with at least two pads, in the order of the pads. */
@@ -61,12 +67,12 @@ const REACH_PITCHES = 3;
 /** How far an edge anchor is inside the pad. More than the error with which KiCad approximates a curved pad. */
 const EDGE_INSET = umToUnits(10);
 
-/** Finds where the wires of each net may end at its pads and input wiring (ARCHITECTURE section 3.4, Pad access). */
+/** Finds where the wires of each net may end at its pads, input wiring and planes (ARCHITECTURE section 3.4, Pad access). */
 export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps: StaticMaps): Access {
   const { lattice } = maps;
   const items = itemsOf(board, rules).filter(({ kind }) => kind !== 'via-keepout');
   const obstacles = lattice.layers.map((slotLayer) => items.filter(({ layer }) => layer === null || layer === slotLayer));
-  const onNet: OnNetNode[] = [];
+  const inPads: OnNetNode[] = [];
   const entries: EntrySegment[] = [];
 
   /** Adds the on-net nodes of the pad on one layer, or else its entry segments. */
@@ -103,12 +109,14 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
 
     const inside = nodesAround(lattice, center, circumradius).filter(({ column, at }) => isLegal(column) && inPad(at));
     if (inside.length > 0) {
-      for (const { column } of inside) onNet.push({ net, layerSlot, column, item: { kind: 'pad', index: pad.id } });
+      for (const { column } of inside) inPads.push({ net, layerSlot, column, item: { kind: 'pad', index: pad.id } });
       return inPad(center) && inside.some(({ at }) => widest(center, at) === classWidth) ? 'full-width-center' : 'on-net-node';
     }
 
-    const otherCopper = fixedCopper(board, net, layer)
-      .filter(({ item, shape }) => !(item.kind === 'pad' && item.index === pad.id) && intersects(circle(center, reach), shape));
+    // A segment into a plane that the pad touches connects nothing, and could take the place of one that does.
+    const isOwn = ({ item, shape }: FixedCopper): boolean =>
+      (item.kind === 'pad' && item.index === pad.id) || (item.kind === 'plane' && copper.some((piece) => intersects(piece, shape)));
+    const otherCopper = fixedCopper(board, net, layer).filter((piece) => intersects(circle(center, reach), piece.shape) && !isOwn(piece));
     const ends = nodesAround(lattice, center, reach).flatMap(({ column, at }): Pick<EntrySegment, 'column' | 'end' | 'endsIn'>[] => {
       if (isLegal(column)) return [{ column, end: at, endsIn: 'node' }];
       return otherCopper.some(({ shape }) => contains(shape, at)) ? [{ column, end: at, endsIn: 'own-copper' }] : [];
@@ -126,42 +134,74 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
       }
       return widestEntry;
     };
+    const firstEntry = entries.length;
+    const necked = (kind: AccessKind): AccessKind =>
+      entries.slice(firstEntry).some(({ end }) => planeContains(board, net, layer, end)) ? 'necked-to-plane' : kind;
     const fromCenter = inPad(center) ? addEntries('center', () => center) : 0;
-    if (fromCenter > 0) return fromCenter === classWidth ? 'full-width-center' : 'necked-center';
-    return addEntries('edge', (end) => edgeAnchor(copper, center, end)) > 0 ? 'necked-edge' : 'none';
+    if (fromCenter > 0) return fromCenter === classWidth ? 'full-width-center' : necked('necked-center');
+    return addEntries('edge', (end) => edgeAnchor(copper, center, end)) > 0 ? necked('necked-edge') : 'none';
   };
 
   const terminals = board.pads.flatMap((pad) => {
     const { id, net } = pad;
     if (net === null || profiles.wireOf(net) < 0) return [];
-    return [{ pad: id, kind: best(lattice.layers.map((layer, layerSlot) => accessOnLayer(pad, net, layerSlot, layer))) }];
+    const kinds = lattice.layers.map((layer, layerSlot) => accessOnLayer(pad, net, layerSlot, layer));
+    return [{ pad: id, kind: padInPlane(board, pad) ? 'in-plane' : best(kinds) }];
   });
 
-  /** Adds the on-net nodes of an input item on one layer, where its copper is within `radius` of the line through the points. */
-  const accessOnWiring = (item: OnNetNode['item'], net: NetId | null, layer: LayerId, points: readonly Point[], radius: number): void => {
+  /** The on-net nodes of an input item or plane on one layer, where it has these shapes. */
+  function* nodesInside(item: OnNetNode['item'], net: NetId | null, layer: LayerId, shapes: readonly Shape[]): Generator<OnNetNode> {
     const layerSlot = lattice.layers.indexOf(layer);
     const profile = net === null ? -1 : profiles.wireOf(net);
     if (net === null || profile < 0 || layerSlot < 0) return;
-    const rows = new Map<number, Span[]>();
-    for (const [a, b] of segmentsOf(points)) collectSpans(rows, lattice, a, b, radius + EPS);
-    const columns = new Set<number>();
-    for (const [iy, spans] of rows) {
-      for (const { from, to } of spans) for (let ix = from; ix <= to; ix++) columns.add(columnOf(lattice, ix, iy));
+    for (const column of columnsInside(lattice, shapes)) {
+      if (wireLegal(maps, net, profile, layerSlot, column)) yield { net, layerSlot, column, item };
     }
-    for (const column of [...columns].sort((a, b) => a - b)) {
-      if (wireLegal(maps, net, profile, layerSlot, column)) onNet.push({ net, layerSlot, column, item });
+  }
+  function* onNet(): Generator<OnNetNode> {
+    yield* inPads;
+    for (const [index, { net, layer, points, width }] of board.wiring.wires.entries()) {
+      yield* nodesInside({ kind: 'input-wire', index }, net, layer, segmentsOf(points).map(([a, b]) => capsule(a, b, width / 2)));
     }
-  };
-  const { wires, vias } = board.wiring;
-  wires.forEach(({ net, layer, points, width }, index) => accessOnWiring({ kind: 'input-wire', index }, net, layer, points, width / 2));
-  vias.forEach(({ net, at, via }, index) => {
-    for (const layer of lattice.layers) accessOnWiring({ kind: 'input-via', index }, net, layer, [at, at], viaRadius(board, via));
-  });
-  return { onNet, entries, terminals };
+    for (const [index, { net, at, via }] of board.wiring.vias.entries()) {
+      for (const layer of lattice.layers) yield* nodesInside({ kind: 'input-via', index }, net, layer, [circle(at, viaRadius(board, via))]);
+    }
+    for (const [index, { net, layer, shape }] of board.planes.entries()) yield* nodesInside({ kind: 'plane', index }, net, layer, [shape]);
+  }
+  return { onNet: { [Symbol.iterator]: onNet }, entries, terminals };
 }
 
-/** The pads, input wires and input vias of a net on one layer, piece by piece. */
-export function fixedCopper(board: Board, net: NetId, layer: LayerId): { readonly item: OnNetNode['item']; readonly shape: Shape }[] {
+/** The columns of the nodes inside any of the shapes, in ascending order. */
+function* columnsInside(lattice: Lattice, shapes: readonly Shape[]): Generator<number> {
+  const { pitch, ix0, nx } = lattice;
+  const rows = new Map<number, Span[]>();
+  for (const { skeleton, radius } of shapes) {
+    for (const [a, b] of boundsOf(skeleton)) collectSpans(rows, lattice, a, b, radius + EPS);
+    if (skeleton.kind !== 'region') continue;
+    forEachRunInside(lattice, skeleton, (iy, left, right) => {
+      const span = { from: firstNode(left, pitch), to: Math.min(ix0 + nx - 1, lastNode(right, pitch)) };
+      const row = rows.get(iy);
+      if (row === undefined) rows.set(iy, [span]);
+      else row.push(span);
+    });
+  }
+  for (const [iy, spans] of [...rows].sort(([a], [b]) => a - b)) {
+    // The spans of a row may overlap.
+    let next = ix0;
+    for (const { from, to } of spans.sort((a, b) => a.from - b.from)) {
+      for (next = Math.max(next, from); next <= to; next++) yield columnOf(lattice, next, iy);
+    }
+  }
+}
+
+/** A piece of the fixed copper of a net on one layer. */
+interface FixedCopper {
+  readonly item: OnNetNode['item'];
+  readonly shape: Shape;
+}
+
+/** The pads, input wires, input vias and planes of a net on one layer, piece by piece. */
+export function fixedCopper(board: Board, net: NetId, layer: LayerId): FixedCopper[] {
   const { wires, vias } = board.wiring;
   return [
     ...(board.nets[net]?.pads ?? []).flatMap((index) => copperOn(board.pads[index], layer).map((shape) => ({ item: { kind: 'pad', index } as const, shape }))),
@@ -173,15 +213,18 @@ export function fixedCopper(board: Board, net: NetId, layer: LayerId): { readonl
     ...vias.flatMap(({ net: owner, at, via }, index) =>
       owner === net ? [{ item: { kind: 'input-via', index } as const, shape: circle(at, viaRadius(board, via)) }] : [],
     ),
+    ...board.planes.flatMap((plane, index) =>
+      plane.net === net && plane.layer === layer ? [{ item: { kind: 'plane', index } as const, shape: plane.shape }] : [],
+    ),
   ];
 }
 
-const segmentsOf = (points: Wire['points']): (readonly [Point, Point])[] => points.slice(1).map((to, index) => [points[index] ?? to, to]);
+const segmentsOf = (points: readonly Point[]): (readonly [Point, Point])[] => points.slice(1).map((to, index) => [points[index] ?? to, to]);
 
 const viaRadius = ({ vias }: Board, via: number): number => (vias[via]?.diameter ?? 0) / 2;
 
 /** The kinds that a pad can have on one layer, from the best to the worst. */
-const PREFERENCE: readonly AccessKind[] = ['full-width-center', 'on-net-node', 'necked-center', 'necked-edge'];
+const PREFERENCE: readonly AccessKind[] = ['full-width-center', 'on-net-node', 'necked-to-plane', 'necked-center', 'necked-edge'];
 
 const best = (kinds: readonly AccessKind[]): AccessKind => PREFERENCE.find((kind) => kinds.includes(kind)) ?? 'none';
 

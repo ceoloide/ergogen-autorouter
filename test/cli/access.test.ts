@@ -61,6 +61,17 @@ describe('bench access', { timeout: 30_000 }, () => {
     ]);
   });
 
+  it('counts the pads in planes and the necks to them, and lists only those outside as restricted', () => {
+    compiled.write('pcbench/neck/unrouted.dsn', readFixture('router/planes/necked-to-plane.dsn'));
+    const { status, stdout } = access('--board', 'neck');
+    expect(status).toBe(0);
+    expect(stdout).toContain('  full-width-center: 2 on 1 boards\n');
+    expect(stdout).toContain('  in-plane: 1 on 1 boards\n');
+    expect(stdout).toContain('  necked-to-plane: 1 on 1 boards, widest entry of each 599.6 µm\n');
+    const { boards } = JSON.parse(compiled.read('bench-out/access.json')) as { boards: object[] };
+    expect(boards).toMatchObject([{ counts: { 'in-plane': 1, 'necked-to-plane': 1 }, restricted: [{ pad: 'J1-g1', kind: 'necked-to-plane', width: 5996 }] }]);
+  });
+
   it('counts a whole board at k = 8 if a terminal has no access at k = 4', () => {
     compiled.write('pcbench/edge/unrouted.dsn', readFixture('router/access/tight-channel.dsn'));
     const { status, stdout } = access('--set', 'a-2l-noplane');

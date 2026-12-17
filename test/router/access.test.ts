@@ -49,7 +49,7 @@ function accessOf({ board, access }: Setup, pin: string): { pad: Pad; kind: Acce
     pad,
     kind: access.terminals.find((terminal) => terminal.pad === pad.id)?.kind,
     entries: access.entries.filter((entry) => entry.pad === pad.id),
-    nodes: access.onNet.filter(({ item }) => item.kind === 'pad' && item.index === pad.id).map(({ column }) => column),
+    nodes: [...access.onNet].filter(({ item }) => item.kind === 'pad' && item.index === pad.id).map(({ column }) => column),
   };
 }
 
@@ -208,7 +208,7 @@ it('does not take a minimum neck width above the class width for a reason to rej
     (library (image I (pin P 1 1067.85 1067.85) (pin P 2 3101.85 3101.85)) (padstack P (shape (circle F 50))) (padstack V (shape (circle F 600))))
     (network (net A (pins J1-1 J1-2))) (wiring))`);
   const { access } = setup(board, { minNeckWidth: 300 });
-  expect(access.onNet).toEqual([]);
+  expect([...access.onNet]).toEqual([]);
   expect(access.terminals.map(({ kind }) => kind)).toEqual(['full-width-center', 'full-width-center']);
   expect(new Set(access.entries.map(({ width }) => width))).toEqual(new Set([2000]));
 });
@@ -222,7 +222,7 @@ it('finds access on each layer, and gives the pad the better kind of the two', (
       (padstack P (shape (circle F 400)) (shape (circle B 400))) (padstack Q (shape (circle F 400))) (padstack V (shape (circle F 600)) (shape (circle B 600))))
     (network (net A (pins J1-1 J1-2)) (net M (pins J1-3 J1-4))) (wiring))`);
   const found = setup(board);
-  const slots = found.access.onNet.filter(({ item }) => item.index === padNamed(board, '2').id).map(({ layerSlot }) => layerSlot);
+  const slots = [...found.access.onNet].filter(({ item }) => item.index === padNamed(board, '2').id).map(({ layerSlot }) => layerSlot);
   expect(new Set(slots)).toEqual(new Set([0, 1]));
   expect(accessOf(found, '1').kind).toBe('full-width-center');
   expect(accessOf(found, '3').kind).not.toBe('full-width-center');
@@ -328,7 +328,7 @@ describe('random boards', () => {
   it('have every legal node inside a pad as an on-net node, and entry segments only without one', () => {
     let count = 0;
     for (const { board, profiles, lattice, maps, access } of boards(20261217, 12)) {
-      const inPads = access.onNet.filter(({ item }) => item.kind === 'pad');
+      const inPads = [...access.onNet].filter(({ item }) => item.kind === 'pad');
       const keys = new Set(inPads.map(({ net, layerSlot, column, item }) => `${net} ${layerSlot} ${column} ${item.kind} ${item.index}`));
       const expected = new Set<string>();
       const active = board.pads.filter(({ net }) => net !== null && profiles.wireOf(net) >= 0);
@@ -400,7 +400,7 @@ describe('random boards', () => {
         const net = pad?.net ?? -1;
         lattice.layers.forEach((layer, slot) => {
           const copper = pad === undefined ? [] : copperOn(pad, layer);
-          if (pad === undefined || !isIn(copper, pad.center) || access.onNet.some(({ item, layerSlot }) => item.kind === 'pad' && item.index === id && layerSlot === slot)) return;
+          if (pad === undefined || !isIn(copper, pad.center) || [...access.onNet].some(({ item, layerSlot }) => item.kind === 'pad' && item.index === id && layerSlot === slot)) return;
           const clearance = rules.required({ kind: 'wire', net }, { kind: 'wire', net });
           const reach = circumradius(copper, pad.center) + rules.wireWidth(net) / 2 + clearance + GUARD + 3 * lattice.pitch;
           const others = otherCopper(net, id, layer);
@@ -431,7 +431,7 @@ describe('random boards', () => {
           const onLayer = entries.filter((entry) => entry.layer === layer);
           connected.push(...onLayer.filter(({ endsIn }) => endsIn === 'own-copper').map(entryWire));
           const toNodes = onLayer.filter(({ endsIn }) => endsIn === 'node');
-          const nodes = access.onNet.filter((node) => node.net === net && node.layerSlot === slot).map(({ column }) => column);
+          const nodes = [...access.onNet].filter((node) => node.net === net && node.layerSlot === slot).map(({ column }) => column);
           const left = new Set([...toNodes.map(({ column }) => column), ...nodes]);
           // One root for each connected part of the legal nodes. The other places to end in get a path to it.
           while (left.size > 0) {

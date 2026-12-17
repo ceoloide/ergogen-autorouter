@@ -41,7 +41,7 @@ export function endpointsOf({ access, lattice, board }: RouterContext, pad: numb
     .filter(({ endsIn, net }) => endsIn === 'own-copper' && net === board.pads[pad]?.net)
     .filter(({ end, layer }) => board.pads[pad]?.copper.some((piece) => piece.layer === layer && contains(piece.shape, end)));
   return [
-    ...access.onNet.filter(({ item }) => item.kind === 'pad' && item.index === pad).map(({ layerSlot, column }): Endpoint => ({ kind: 'node', layerSlot, column })),
+    ...[...access.onNet].filter(({ item }) => item.kind === 'pad' && item.index === pad).map(({ layerSlot, column }): Endpoint => ({ kind: 'node', layerSlot, column })),
     ...ownCopper.map(({ layer, column }): Endpoint => ({ kind: 'node', layerSlot: lattice.layers.indexOf(layer), column })),
     ...entries.map(({ id }): Endpoint => ({ kind: 'entry', entry: id })),
   ];
