@@ -1,0 +1,119 @@
+import { contains } from '../geom/distance.js';
+import type { Point } from '../geom/point.js';
+import type { Board, LayerId, NetId, Via, Wire, Wiring } from '../model/board.js';
+import type { Rules } from '../model/rules.js';
+import type { CopperIndex, CopperItem } from './clearance.js';
+import type { ItemRef, Violation } from './report.js';
+
+/**
+ * The rules for the copper that a router adds: width, via padstack, layer, unit grid and anchored ends.
+ * `items` is what `copper` indexes. An item without a net has no copper to end in, and no width or padstack.
+ */
+export function structureViolations(board: Board, routed: Wiring, items: readonly CopperItem[], copper: CopperIndex, rules: Rules): Violation[] {
+  /** Whether p is inside copper of the net on the layer: a pad, or anything but the item `self` if it is given. */
+  const inCopper = (p: Point, net: NetId, layer: LayerId, self?: ItemRef): boolean =>
+    copper(layer, { minX: p.x, minY: p.y, maxX: p.x, maxY: p.y }, 0).some(({ item, shape }) => {
+      const ref = items[item]?.ref;
+      if (ref === undefined || ref.net !== net) return false;
+      const eligible = self === undefined ? ref.kind === 'pad' : !(ref.kind === self.kind && ref.index === self.index && ref.origin === self.origin);
+      return eligible && contains(shape, p);
+    });
+  const inPlane = (p: Point, net: NetId, layer: LayerId): boolean =>
+    board.planes.some((plane) => plane.net === net && plane.layer === layer && contains(plane.shape, p));
+  const anchored = (p: Point, self: ItemRef, layers: readonly LayerId[]): boolean => {
+    const { net } = self;
+    return net !== null && layers.some((layer) => inCopper(p, net, layer, self) || inPlane(p, net, layer));
+  };
+
+  const wireViolations = (wire: Wire, index: number): Violation[] => {
+    const { net, layer, points } = wire;
+    const a: ItemRef = { kind: 'wire', index, origin: 'router', net };
+    const start = points[0];
+    const end = points.at(-1);
+    if (start === undefined || end === undefined) return [];
+    const badWidth = net === null ? undefined : badWidthAt(wire, net);
+    const offGrid = points.find((point) => !onGrid(point));
+    return [
+      ...(badWidth === undefined ? [] : [{ kind: 'width', layer, at: badWidth, a } as const]),
+      ...(board.layers[layer]?.routable === true ? [] : [{ kind: 'layer', layer, at: start, a } as const]),
+      ...(offGrid === undefined ? [] : [{ kind: 'off-grid', layer, at: offGrid, a } as const]),
+      ...[start, end].filter((point) => !anchored(point, a, [layer])).map((at) => ({ kind: 'dangling', layer, at, a }) as const),
+    ];
+  };
+
+  /** The start of the first segment whose width is not allowed. */
+  const badWidthAt = ({ layer, width, points }: Wire, net: NetId): Point | undefined => {
+    if (width === rules.wireWidth(net)) return undefined;
+    const mayNeck = width < rules.wireWidth(net) && width >= rules.minNeckWidth(net);
+    return points.slice(0, -1).find((from, segment) => {
+      const to = points[segment + 1] ?? from;
+      return !(mayNeck && (inCopper(from, net, layer) || inCopper(to, net, layer)));
+    });
+  };
+
+  const allLayers = board.layers.map(({ id }) => id);
+  const viaViolations = ({ net, at, via }: Via, index: number): Violation[] => {
+    const a: ItemRef = { kind: 'via', index, origin: 'router', net };
+    const violation = (kind: Violation['kind']): Violation => ({ kind, layer: null, at, a });
+    return [
+      ...(net === null || board.classes[board.nets[net]?.classId ?? -1]?.via === via ? [] : [violation('via-padstack')]),
+      ...(onGrid(at) ? [] : [violation('off-grid')]),
+      ...(anchored(at, a, allLayers) ? [] : [violation('dangling')]),
+    ];
+  };
+
+  return [...routed.wires.flatMap(wireViolations), ...routed.vias.flatMap(viaViolations)];
+}
+
+const onGrid = ({ x, y }: Point): boolean => Number.isInteger(x) && Number.isInteger(y);
+
+/**
+ * One violation if `echoed`, the protected items of an SES, are not the wiring of the board in some order.
+ * `a` is the first item of the board that is missing; without one, or else as `b`, the first item that was
+ * added: its origin is `router` and its index is into `echoed`.
+ */
+export function inputViolation(board: Board, echoed: Wiring): Violation | undefined {
+  const own = keyed(board.wiring, 'input');
+  const other = keyed(echoed, 'router');
+  const missing = firstExtra(own, other);
+  const added = firstExtra(other, own);
+  const first = missing ?? added;
+  if (first === undefined) return undefined;
+  const { layer, at, ref: a } = first;
+  return { kind: 'input-changed', layer, at, a, ...(missing && added ? { b: added.ref } : {}) };
+}
+
+interface Keyed {
+  readonly key: string;
+  readonly layer: LayerId | null;
+  readonly at: Point;
+  readonly ref: ItemRef;
+}
+
+function keyed({ wires, vias }: Wiring, origin: ItemRef['origin']): Keyed[] {
+  return [
+    ...wires.map(({ net, layer, width, points }, index): Keyed => ({
+      key: JSON.stringify([net, layer, width, points.map(({ x, y }) => [x, y])]),
+      layer,
+      at: points[0] ?? { x: 0, y: 0 },
+      ref: { kind: 'wire', index, origin, net },
+    })),
+    ...vias.map(({ net, at, via }, index): Keyed => ({
+      key: JSON.stringify([net, at.x, at.y, via]),
+      layer: null,
+      at,
+      ref: { kind: 'via', index, origin, net },
+    })),
+  ];
+}
+
+/** The first item that occurs more often in `items` than in `others`, counted up to that item. */
+function firstExtra(items: readonly Keyed[], others: readonly Keyed[]): Keyed | undefined {
+  const left = new Map<string, number>();
+  for (const { key } of others) left.set(key, (left.get(key) ?? 0) + 1);
+  return items.find(({ key }) => {
+    const count = left.get(key) ?? 0;
+    left.set(key, count - 1);
+    return count <= 0;
+  });
+}
