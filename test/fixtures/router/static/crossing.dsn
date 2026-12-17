@@ -1,0 +1,37 @@
+(pcb crossing.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer In.Cu (type power))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  10000 0  10000 -8000  0 -8000  0 0))
+    (plane GND (polygon In.Cu 0  0 0  10000 0  10000 -8000  0 -8000  0 0))
+    (keepout "" (polygon B.Cu 0  4000 -1000  6000 -1000  6000 -5000  4000 -5000  4000 -1000))
+    (via_keepout "" (polygon B.Cu 0  1500 -1000  3500 -1000  3500 -4500  1500 -4500  1500 -1000))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front a1 1017 -3051)
+      (pin Front a2 9153 -3051)
+      (pin Front b1 5085 -508.5)
+      (pin Front b2 5085 -7491.5)
+    )
+    (padstack Front (shape (circle F.Cu 600)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle In.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+    (class Default A B (circuit (use_via Via)) (rule (width 200) (clearance 200)))
+  )
+  (wiring
+    (wire (path F.Cu 200  5085 -508.5  5085 -7491.5)(net B)(type protect))
+  )
+)
