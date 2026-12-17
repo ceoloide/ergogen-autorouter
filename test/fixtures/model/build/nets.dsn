@@ -1,0 +1,40 @@
+(pcb nets.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  50000 0  50000 -50000  0 -50000  0 0))
+    (plane Pour (polygon F.Cu 0  0 0  10000 0  10000 -10000  0 -10000  0 0)
+      (window (polygon F.Cu 0  2000 -2000  4000 -2000  4000 -4000  2000 -4000  2000 -2000)))
+    (plane GND (polygon B.Cu 0  0 0  10000 0  0 -10000  0 0))
+    (via Small Large)
+    (rule (width 200) (clearance 150) (clearance 50 (type smd_smd)))
+  )
+  (placement
+    (component Two
+      (place R1 10000 -10000 front 0 (PN 4.7k))
+      (place "Gnd-Via_84" 20000 -10000 front 0)
+      (place U7 30000 -10000 front 0)
+    )
+  )
+  (library
+    (image Two
+      (pin Pad 1 -1000 0)
+      (pin Pad 1@1 0 0)
+      (pin Pad T_- 1000 0)
+    )
+    (padstack Pad (shape (circle F.Cu 800)) (attach off))
+    (padstack Small (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+    (padstack Large (shape (circle F.Cu 800)) (shape (circle B.Cu 800)) (attach off))
+  )
+  (network
+    (net GND (pins R1-1 "Gnd-Via_84"-1))
+    (net SIG (pins R1-1@1 U7-"T_-"))
+    (net GND (pins U7-1 R1-1))
+    (net LOOSE (pins U7-1@1))
+    (class Default SIG Undeclared (circuit (use_via Small)) (rule (width 250) (clearance 200.1)))
+    (class Power "" GND Pour (circuit (use_via Large)) (rule (width 6) (clearance 0)))
+  )
+)
