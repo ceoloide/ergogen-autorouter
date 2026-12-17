@@ -1,0 +1,101 @@
+import type { Diagnostic } from './dsn/diagnostics.js';
+import { UNIT_NM } from './geom/units.js';
+import { type Board, EMPTY_WIRING } from './model/board.js';
+import { loadBoard } from './model/load.js';
+import { type RuleOptions, resolveRules } from './model/rules.js';
+import { UNITS_PER_UM } from './model/unsupported.js';
+import { startClock } from './router/clock.js';
+import { DEFAULT_SEED } from './router/net-order.js';
+import { type RouteProgress, createRouteSession } from './router/route.js';
+import { writeSes } from './ses/write.js';
+import { netConnectivity } from './verify/connectivity.js';
+import type { ItemRef, VerifyReport, Violation } from './verify/report.js';
+import { verifyBoard } from './verify/verify.js';
+
+export interface AutorouteOptions extends RuleOptions {
+  /** Only decides the order in which to route nets that are alike. Default: 1. */
+  seed?: number;
+  /** How often to go over the nets. Default: until that no longer helps. */
+  maxPasses?: number;
+  /** How many lattice nodes all searches together may expand. Default: no limit. */
+  effortLimit?: number;
+  /** Checked between two searches. The result then depends on the speed of the machine. Default: no limit. */
+  timeLimitMs?: number;
+  /** A larger board gets a coarser lattice. Default: 24 million. */
+  maxLatticeNodes?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: RouteProgress) => void;
+}
+
+export interface AutorouteResult {
+  ses: string;
+  /** `complete` iff `report.unrouted` is 0. */
+  status: 'complete' | 'partial';
+  /** `converged` if more effort would not have added a connection, also if some are missing. */
+  stoppedBy: 'converged' | 'passes' | 'effort' | 'time';
+  /** What `verifySes` reports for `ses` with the same rules. */
+  report: VerifyReport;
+  diagnostics: Diagnostic[];
+  stats: { passes: number; expansions: number; pitchNm: number };
+}
+
+const DEFAULT_MAX_LATTICE_NODES = 24e6;
+
+/**
+ * Routes the board of a DSN and returns the routing as an SES. The result depends only on the arguments, unless
+ * `stoppedBy` is `time`. It has no violation that the router introduced: connections with one are removed, and are
+ * then missing from the result.
+ *
+ * Rejects with `DsnParseError`, `UnsupportedBoardError`, or a `DOMException` named `AbortError` if `signal` is aborted.
+ */
+export async function autoroute(dsn: string, options: AutorouteOptions = {}): Promise<AutorouteResult> {
+  const clock = startClock(options.signal);
+  await clock.checkpoint();
+  const { board, diagnostics: warnings } = loadBoard(dsn);
+  const session = createRouteSession(board, resolveRules(board, options), netConnectivity(board, EMPTY_WIRING), {
+    seed: options.seed ?? DEFAULT_SEED,
+    maxPasses: options.maxPasses ?? Infinity,
+    effortLimit: options.effortLimit ?? Infinity,
+    timeLimitMs: options.timeLimitMs ?? null,
+    maxLatticeNodes: options.maxLatticeNodes ?? DEFAULT_MAX_LATTICE_NODES,
+  });
+  const { stoppedBy, passes, expansions } = await session.run(options);
+
+  // The router keeps every rule by construction. The check does not rely on that. It ends, because each round removes
+  // a connection.
+  const illegal: Diagnostic[] = [];
+  let wiring = session.wiring();
+  let report = verifyBoard(board, wiring, options);
+  while (report.routerIntroduced.length > 0) {
+    illegal.push(...report.routerIntroduced.map((violation) => internalLegality(board, violation)));
+    session.drop(report.routerIntroduced.flatMap(routerItems));
+    await clock.checkpoint();
+    wiring = session.wiring();
+    report = verifyBoard(board, wiring, options);
+  }
+
+  return {
+    ses: writeSes(board, wiring),
+    status: report.unrouted === 0 ? 'complete' : 'partial',
+    stoppedBy,
+    report,
+    diagnostics: [...warnings, ...session.diagnostics, ...illegal],
+    stats: { passes, expansions, pitchNm: session.pitch * UNIT_NM },
+  };
+}
+
+type RouterItem = ItemRef & { readonly kind: 'wire' | 'via' };
+
+const isRouterItem = (item: ItemRef | undefined): item is RouterItem => item?.origin === 'router' && (item.kind === 'wire' || item.kind === 'via');
+
+const routerItems = ({ a, b }: Violation): RouterItem[] => [a, b].filter(isRouterItem);
+
+function internalLegality(board: Board, violation: Violation): Diagnostic {
+  const { kind, at } = violation;
+  const nets = new Set(routerItems(violation).map(({ net }) => `"${board.nets[net ?? -1]?.name}"`));
+  return {
+    severity: 'warning',
+    code: 'internal-legality',
+    message: `${kind} violation at (${at.x / UNITS_PER_UM}, ${at.y / UNITS_PER_UM}) µm: the connections of net ${[...nets].join(' and ')} there are removed`,
+  };
+}
