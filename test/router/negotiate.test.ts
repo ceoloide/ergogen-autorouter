@@ -105,8 +105,8 @@ describe('a conflict', () => {
     const { lattice } = context;
     const through: RoutedConnection = { ...along(context, A, []), steps: [0, 1].map((layerSlot) => ({ layerSlot, column: columnOf(lattice, 40, -50) })) };
     routedWith(context, [through, along(context, B, row(-48, 20, 60))]);
-    // The node on both layers, as the counters of a via are over all of them, and the via itself.
-    expect(conflictsOf(context, through)).toBeGreaterThanOrEqual(2);
+    // Only the via: no wire passes its node on either layer.
+    expect(conflictsOf(context, through)).toBe(1);
 
     const necked = contextOf(readFixture('router/search/necked.dsn'));
     const entry = necked.access.entries.find(({ net, layer }) => net === netNamed(necked.board, 'A') && layer === 0);

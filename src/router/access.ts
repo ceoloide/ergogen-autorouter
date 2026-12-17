@@ -75,8 +75,11 @@ export interface Access {
 /** How far entry segments reach beyond the keep-away of a wire around the pad, in pitches. */
 const REACH_PITCHES = 3;
 
-/** How far long necks reach, as a multiple of the keep-away of a wire around the pad: past a pad of the same size next to it. */
-const LONG_REACH = 3;
+/**
+ * How far long necks reach, as a multiple of the keep-away of a wire around the pad. A multiple of 3 leads past the
+ * next row of pads of the same size if no wire fits in front of it, and 4 also if one does but cannot leave from there.
+ */
+const LONG_REACH = 4;
 
 /** Long necks start at the nodes of a grid of this size over the pad. */
 const INNER_ANCHORS = 5;

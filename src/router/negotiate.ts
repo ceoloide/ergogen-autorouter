@@ -48,8 +48,11 @@ function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: Route
   const { net, steps, startEntry, endEntry } = connection;
   const [wireProfile, viaProfile] = [profiles.wireOf(net), profiles.viaOf(net)];
   const entries = [startEntry, endEntry].filter((entry) => entry !== null).filter((entry) => occupancy.entry(entry) > 0);
-  // The net itself is one of those that are counted at its own nodes and vias. No wire passes a node that is alone.
-  const nodes = steps.length < 2 ? [] : steps.filter(({ layerSlot, column }) => occupancy.wire(wireProfile, layerSlot, column) > 1);
+  // The net itself is one of those that are counted at its own nodes and vias. A wire passes a node only if there is
+  // another one next to it on the layer. Otherwise only the end of an entry segment or a via is there, and both have
+  // counts of their own.
+  const hasWire = ({ layerSlot }: PathStep, index: number): boolean => [steps[index - 1], steps[index + 1]].some((next) => next?.layerSlot === layerSlot);
+  const nodes = steps.filter((step, index) => hasWire(step, index) && occupancy.wire(wireProfile, step.layerSlot, step.column) > 1);
   const vias = viaColumnsOf(connection).filter((column) => occupancy.via(viaProfile, column) > 1);
   return { entries, nodes, vias };
 }

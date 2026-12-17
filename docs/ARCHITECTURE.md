@@ -274,7 +274,7 @@ Classes that share a wire profile share wire maps even when their vias differ (`
   - That is the shortest segment on its line that still ends inside the pad. Any width that a deeper anchor on the same line allows, it allows too, so one candidate per node is enough.
   - The 10 µm inset exceeds the snap error and the default 5 µm error of KiCad's polygon approximation of curved pads, so the end also lies inside the pad as KiCad sees it.
 - **Pad-width necks.** A centre-anchored entry that is wider than its pad is followed by one as wide as the pad. It leaves room for the necks of the pads beside it, so two wide nets on adjacent pins do not block each other.
-- **Long necks.** A pad that is still cut off by fixed copper on the finest lattice gets longer entries from a grid of anchors inside the pad, for the last attempt only.
+- **Long necks.** A pad that is still cut off by fixed copper on the finest lattice gets longer entries from a grid of anchors inside the pad, for the last attempt only. They reach past the next row of pads, also if a wire fits in front of that row.
 - Entry segments are off the routing lattice. Each has its own occupancy counter, updated by the same stamping pass through a static index of entry segments.
 
 Prototype census of all 143,038 terminals on the 996 parity boards:
@@ -311,7 +311,7 @@ Prototype census of all 143,038 terminals on the 996 parity boards:
 
 **Termination and the legality invariant.**
 - Routing stops on zero conflicts, a pass cap, a deterministic effort budget (node expansions) or an optional wall-clock limit.
-- Stagnation triggers one pitch refinement (k = 8) if the node cap allows.
+- Stagnation triggers a pitch refinement, to k = 8 and then to k = 16, if the node cap allows. A channel that just fits a wire can be closed on one lattice and open on the next.
 - A connection with no way past the fixed copper, which no further pass can change, moves on at once: to k = 8, to k = 16, and then to long necks on the coarsest lattice that leaves the fewest such connections. The best result stays.
 - If conflicts remain at the stop, conflicting connections are ripped greedily until every counter under routed copper is zero.
 - Final exact check: the pipeline runs `verifyBoard` on the result before writing. A router-introduced violation removes the offending connection, emits an `internal-legality` diagnostic, and the check repeats. Each round removes copper, so it terminates.
@@ -514,7 +514,7 @@ Per-board time budget is the catalog's `timeout_budget` for its tier (A 10 min, 
 
 | # | Risk | Mitigation and gate |
 |---|---|---|
-| R1 | The lattice misses exact-fit channels a gridless router finds, costing parity on dense Tier C/D boards | Pitch refinement to k = 8. **Gate at M5:** if Tier B parity is under 95% after tuning, stop and re-plan the core before Tiers C and D. |
+| R1 | The lattice misses exact-fit channels a gridless router finds, costing parity on dense Tier C/D boards | Pitch refinement to k = 8 and k = 16. **Gate at M5:** if Tier B parity is under 95% after tuning, stop and re-plan the core before Tiers C and D. |
 | R2 | The baseline's violation counting is not observable | The access census is an M1 gate, so rule mismatches surface before routing work. A board that stays infeasible goes to a ledger that needs operator approval; none is expected. |
 | R3 | The verifier reports fewer unrouted connections than the baseline on 89 of 970 plane boards | M0 records each board in the ledger and caps the share at 9.2%. A board we call complete while a pin is truly isolated is the failure to avoid. |
 | R4 | Browser memory and time on large boards | Node cap with deterministic coarsening; windowed search. Corney (38 MB) is the browser target; large PCBench boards run in Node. |

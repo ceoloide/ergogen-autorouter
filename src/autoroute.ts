@@ -17,7 +17,7 @@ import { verifyBoard } from './verify/verify.js';
 export interface AutorouteOptions extends RuleOptions {
   /** Only decides the order in which to route nets that are alike. Default: 1. */
   seed?: number;
-  /** How often to go over the nets at most. Default: 100. */
+  /** How often to go over the nets at most, on all lattices together. Default: 200. */
   maxPasses?: number;
   /** How many lattice nodes all searches together may expand. Default: 400 million. */
   effortLimit?: number;
@@ -44,7 +44,7 @@ export interface AutorouteResult {
   stats: { passes: number; expansions: number; pitchNm: number };
 }
 
-const DEFAULT_MAX_PASSES = 100;
+const DEFAULT_MAX_PASSES = 200;
 const DEFAULT_EFFORT_LIMIT = 400e6;
 const DEFAULT_MAX_LATTICE_NODES = 24e6;
 
