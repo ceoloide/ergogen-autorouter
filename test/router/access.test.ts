@@ -25,10 +25,10 @@ interface Setup {
   readonly access: Access;
 }
 
-function setup(board: Board, options: RuleOptions = {}): Setup {
+function setup(board: Board, options: RuleOptions = {}, k: Lattice['k'] = 4): Setup {
   const rules = resolveRules(board, options);
   const profiles = buildProfiles(board, rules);
-  const lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes: Infinity });
+  const lattice = buildLattice(board, profiles, { k, maxLatticeNodes: Infinity });
   const maps = buildStaticMaps(board, rules, profiles, lattice);
   return { board, rules, profiles, lattice, maps, access: buildAccess(board, rules, profiles, maps) };
 }
@@ -161,6 +161,23 @@ describe('a pad that only a wire of 99.6 µm can reach', () => {
     const { kind, entries } = accessOf(setup(board, { minNeckWidth: 99.6 }), 'a1');
     expect([kind, widestOf(entries)]).toEqual(['necked-center', 996]);
     expect(accessOf(setup(board, { minNeckWidth: 99.7 }), 'a1').kind).toBe('none');
+  });
+
+  it('has no access at k = 8 either', () => {
+    expect(accessOf(setup(board, {}, 8), 'a1').kind).toBe('none');
+  });
+});
+
+describe('two pads in a channel 10 µm wider than a full-width wire needs', () => {
+  const { board } = loadBoard(fixture('tight-channel'));
+  const kindsAt = (k: Lattice['k']): (AccessKind | undefined)[] => ['a1', 'a2'].map((pin) => accessOf(setup(board, {}, k), pin).kind);
+
+  it('have no legal node around them at k = 4, so that only the one near the mouth has an entry', () => {
+    expect(kindsAt(4)).toEqual(['none', 'necked-center']);
+  });
+
+  it('have legal nodes on the axis of the channel at k = 8', () => {
+    expect(kindsAt(8)).toEqual(['full-width-center', 'full-width-center']);
   });
 });
 

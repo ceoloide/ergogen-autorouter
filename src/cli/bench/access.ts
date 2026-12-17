@@ -33,16 +33,18 @@ export const accessCommand: BenchCommand = {
     const unreachable = boards.flatMap(({ board, restricted }) =>
       restricted.filter(({ pad, kind }) => kind === 'none' && !ledgered.has(JSON.stringify([board, pad]))).map(({ pad }) => `NO ACCESS ${board} ${pad}`),
     );
+    const refined = boards.filter(({ k }) => k === 8).map(({ board, noneAtK4 }) => `REFINED ${board} to k = 8, no access at k = 4: ${noneAtK4.join(', ')}`);
 
     const census = KINDS.map((kind) => {
       const counts = boards.map((result) => result.counts[kind] ?? 0).filter((count) => count > 0);
       const widths = kind.startsWith('necked') ? boards.flatMap(({ restricted }) => restricted.flatMap((terminal) => (terminal.kind === kind ? [terminal.width ?? 0] : []))) : [];
       return `${kind}: ${sum(counts)} on ${counts.length} boards${widths.length === 0 ? '' : `, widest entry of each ${rangeInUm(widths)} µm`}`;
     });
+    census.push(`refined to k = 8: ${refined.length} boards`);
     const total = sum(boards.flatMap(({ counts }) => Object.values(counts)));
     return {
       gateMet: failures.length === 0 && unreachable.length === 0,
-      lines: [...failures, ...unreachable, `access of ${total} terminals on ${boards.length} boards:`, ...census.map((line) => `  ${line}`)],
+      lines: [...failures, ...unreachable, ...refined, `access of ${total} terminals on ${boards.length} boards:`, ...census.map((line) => `  ${line}`)],
       summary: { failures, unreachable, census, boards },
     };
   },

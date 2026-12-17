@@ -55,14 +55,42 @@ describe('bench access', { timeout: 30_000 }, () => {
       '  in-plane: 0 on 0 boards',
       '  necked-to-plane: 0 on 0 boards',
       '  none: 0 on 0 boards',
+      '  refined to k = 8: 0 boards',
       'bench access: gate met',
       '',
     ]);
   });
 
-  it('misses the gate for a terminal without access, unless it is in the ledger', () => {
+  it('counts a whole board at k = 8 if a terminal has no access at k = 4', () => {
+    compiled.write('pcbench/edge/unrouted.dsn', readFixture('router/access/tight-channel.dsn'));
+    const { status, stdout } = access('--set', 'a-2l-noplane');
+    expect(status).toBe(0);
+    expect(stdout.split('\n')).toEqual([
+      'REFINED edge to k = 8, no access at k = 4: J1-a1',
+      'access of 8 terminals on 2 boards:',
+      // At k = 4, pad a2 of the refined board is only necked-center.
+      '  full-width-center: 5 on 2 boards',
+      '  on-net-node: 0 on 0 boards',
+      '  necked-center: 3 on 1 boards, widest entry of each 199.6 µm',
+      '  necked-edge: 0 on 0 boards',
+      '  in-plane: 0 on 0 boards',
+      '  necked-to-plane: 0 on 0 boards',
+      '  none: 0 on 0 boards',
+      '  refined to k = 8: 1 boards',
+      'bench access: gate met',
+      '',
+    ]);
+    const { boards } = JSON.parse(compiled.read('bench-out/access-a-2l-noplane.json')) as { boards: object[] };
+    expect(boards).toMatchObject([
+      { board: 'edge', k: 8, noneAtK4: ['J1-a1'], counts: { 'full-width-center': 4 }, restricted: [] },
+      { board: 'neck', k: 4, noneAtK4: [] },
+    ]);
+  });
+
+  it('misses the gate for a terminal without access at both pitches, unless it is in the ledger', () => {
     const missed = access();
     expect(missed.status).toBe(1);
+    expect(missed.stdout).toContain('REFINED narrow to k = 8, no access at k = 4: J1-a1\n');
     expect(missed.stdout).toContain('NO ACCESS narrow J1-a1\n');
     expect(missed.stdout).toContain('  none: 1 on 1 boards\n');
     expect(missed.stdout).toContain('bench access: gate MISSED');
@@ -90,8 +118,8 @@ describe('bench access', { timeout: 30_000 }, () => {
     access('--jobs', '3', '--out', 'many');
     const summary = compiled.read('one/access.json');
     expect(compiled.read('many/access.json')).toBe(summary);
-    const { boards, unreachable } = JSON.parse(summary) as { boards: { board: string; restricted: object[] }[]; unreachable: string[] };
-    expect(boards.map(({ board: id }) => id)).toEqual(['edge', 'narrow', 'neck']);
+    const { boards, unreachable } = JSON.parse(summary) as { boards: { board: string; k: number; restricted: object[] }[]; unreachable: string[] };
+    expect(boards.map(({ board: id, k }) => [id, k])).toEqual([['edge', 4], ['narrow', 8], ['neck', 4]]);
     expect(boards[1]?.restricted).toContainEqual({ pad: 'J1-a1', kind: 'none', width: null });
     expect(boards[2]?.restricted).toEqual(['J1-a1', 'J1-b1', 'J1-b2'].map((pad) => ({ pad, kind: 'necked-center', width: 1996 })));
     expect(unreachable).toEqual(['NO ACCESS narrow J1-a1']);

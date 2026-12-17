@@ -1,0 +1,32 @@
+(pcb tight-channel.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  8000 0  8000 -4000  0 -4000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Small a1 3000 -2012)
+      (pin Small a2 4600 -2012)
+      (pin Bar b1 3000 -1407)
+      (pin Bar b2 3000 -2617)
+    )
+    (padstack Small (shape (rect F.Cu -100 -100 100 100)) (attach off))
+    (padstack Bar (shape (rect F.Cu -2000 -300 2000 300)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+  )
+  (wiring
+  )
+)
