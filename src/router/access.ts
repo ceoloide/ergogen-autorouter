@@ -183,14 +183,13 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     return [{ pad: id, kind: padInPlane(board, pad) ? 'in-plane' : best(kinds) }];
   });
 
-  /** Adds a segment to every `lattice.k / 4`th node along each axis within the long reach, the widest that there is. */
+  /** Samples at most four nodes per track along each axis, keeping the widest segment to each. */
   const addLongNecks = ({ id: pad, center }: Pad, net: NetId, layerSlot: number, layer: LayerId, copper: readonly Shape[]): void => {
     const profile = profiles.wireOf(net);
-    const circumradius = Math.max(...copper.map((shape) => farthest(center, shape)));
-    const reach = LONG_REACH * (circumradius + rules.wireWidth(net) / 2 + (profiles.wire[profile]?.clearance ?? 0) + GUARD);
+    const reach = longReachOf(rules, profiles, center, net, copper);
     const widest = necksAround(net, layerSlot, center, reach);
     const anchors = copper.flatMap((shape) => innerPoints(shape));
-    const stride = lattice.k / 4;
+    const stride = Math.max(1, lattice.k / 4);
     for (const { column, at: end } of nodesAround(lattice, center, reach)) {
       if ((column % lattice.nx) % stride !== 0 || Math.floor(column / lattice.nx) % stride !== 0 || !wireLegal(maps, net, profile, layerSlot, column)) continue;
       const best = anchors.map((anchor) => ({ anchor, width: sqDist(anchor, end) === 0 ? 0 : widest(anchor, end) })).reduce((a, b) => (b.width > a.width ? b : a), { anchor: center, width: 0 });
@@ -322,6 +321,22 @@ const viaRadius = ({ vias }: Board, via: number): number => (vias[via]?.diameter
 const PREFERENCE: readonly AccessKind[] = ['full-width-center', 'on-net-node', 'necked-to-plane', 'necked-center', 'necked-edge'];
 
 const best = (kinds: readonly AccessKind[]): AccessKind => PREFERENCE.find((kind) => kinds.includes(kind)) ?? 'none';
+
+/** How far long necks reach from the centre of a pad of the net with this copper on a layer. */
+function longReachOf(rules: Rules, profiles: Profiles, center: Point, net: NetId, copper: readonly Shape[]): number {
+  const circumradius = Math.max(...copper.map((shape) => farthest(center, shape)));
+  return LONG_REACH * (circumradius + rules.wireWidth(net) / 2 + (profiles.wire[profiles.wireOf(net)]?.clearance ?? 0) + GUARD);
+}
+
+/** Only a wire wider than its pad needs extra room to fan out alongside other wide wires. */
+export function canNeckTo(rules: Rules, profiles: Profiles, pad: Pad, places: readonly Point[]): boolean {
+  const copper = pad.copper.map(({ shape }) => shape);
+  if (pad.net === null || copper.length === 0) return false;
+  const width = rules.wireWidth(pad.net);
+  if (width <= rules.minNeckWidth(pad.net) || width <= widthAt(copper, pad.center)) return false;
+  const reach = longReachOf(rules, profiles, pad.center, pad.net, copper);
+  return places.some((p) => sqDist(pad.center, p) <= reach * reach);
+}
 
 const copperOn = (pad: Pad | undefined, layer: LayerId): Shape[] => pad?.copper.flatMap((piece) => (piece.layer === layer ? [piece.shape] : [])) ?? [];
 

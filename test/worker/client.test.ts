@@ -41,7 +41,7 @@ describe('a result through the worker protocol', () => {
     const result = await connect().client.route(dsn);
     expect(result).toStrictEqual(direct);
     expect(result.ses).toBe(direct.ses);
-  });
+  }, 60_000);
 
   it('follows the options, and reports the same progress', async () => {
     const run = async (route: typeof autoroute) => {

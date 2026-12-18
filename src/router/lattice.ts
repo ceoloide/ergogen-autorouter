@@ -5,7 +5,7 @@ import { GUARD, MAX_COORD } from '../geom/units.js';
 import type { Board, LayerId } from '../model/board.js';
 import type { Profiles } from './profiles.js';
 
-export type Fineness = 4 | 8 | 16;
+export type Fineness = 2 | 4 | 8 | 16;
 
 /**
  * The nodes of the search. Node (ix, iy) sits at (ix * pitch, iy * pitch) on every routable layer, so the

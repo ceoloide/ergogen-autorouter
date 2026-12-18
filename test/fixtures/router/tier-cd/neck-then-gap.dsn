@@ -1,0 +1,43 @@
+(pcb neck-then-gap.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (boundary (path pcb 0  0 0  20300 0  20300 -12500  0 -12500  0 0))
+    (keepout "" (polygon signal 0  300 -5000  4440 -5000  4440 -5500  300 -5500  300 -5000))
+    (keepout "" (polygon signal 0  5454 -5000  10000 -5000  10000 -5500  5454 -5500  5454 -5000))
+    (keepout "" (polygon signal 0  10000 100  10480 100  10480 -12600  10000 -12600  10000 100))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Dot a1 5000 -3000)
+      (pin Dot a2 5000 -7500)
+      (pin Dot b1 3000 -2500)
+      (pin Dot b2 3000 -8000)
+      (pin Round w1 15390 -2000)
+      (pin Round w2 15390 -11000)
+      (pin Round x1 11580 -6500)
+      (pin Round x2 14120 -6500)
+      (pin Round x3 16660 -6500)
+      (pin Round x4 19200 -6500)
+    )
+    (padstack Dot (shape (circle F.Cu 600)) (attach off))
+    (padstack Round (shape (circle F.Cu 1727.2)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+    (net W (pins J1-w1 J1-w2))
+    (class thin A B (circuit (use_via Via)) (rule (width 200) (clearance 200)))
+    (class wide W (circuit (use_via Via)) (rule (width 1000) (clearance 254)))
+  )
+  (wiring
+  )
+)

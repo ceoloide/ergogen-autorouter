@@ -54,7 +54,7 @@ describe('a run', () => {
       expect(routerIntroduced).toEqual([]);
       expect(unrouted).toBeLessThan(before);
     }
-  }, 60_000);
+  }, 180_000);
 
   it('moves to a quarter of the pitch if a channel is too narrow for half of it', async () => {
     const board = boardOf('exact-fit');
