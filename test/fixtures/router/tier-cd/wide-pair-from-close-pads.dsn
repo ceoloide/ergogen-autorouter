@@ -1,0 +1,33 @@
+(pcb wide-pair-from-close-pads.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (boundary (path pcb 0  -4000 21000  50000 21000  50000 -26000  -4000 -26000  -4000 21000))
+    (keepout "" (polygon signal 0  3000 3260  11000 3260  11000 21100  3000 21100  3000 3260))
+    (keepout "" (polygon signal 0  3000 -8340  11000 -8340  11000 -26100  3000 -26100  3000 -8340))
+    (via Via)
+    (rule (width 1000) (clearance 600))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Round a1 0 0)
+      (pin Round b1 0 -5080)
+      (pin Round a2 40000 12000)
+      (pin Round b2 40000 -17000)
+    )
+    (padstack Round (shape (circle F.Cu 2700)) (attach off))
+    (padstack Via (shape (circle F.Cu 9000)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+    (class wide A B (circuit (use_via Via)) (rule (width 4000) (clearance 1250)))
+  )
+  (wiring
+  )
+)

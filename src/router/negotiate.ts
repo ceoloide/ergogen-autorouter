@@ -1,5 +1,6 @@
+import { canNeckTo } from './access.js';
 import type { RouterContext } from './context.js';
-import type { Lattice } from './lattice.js';
+import { type Lattice, pointOf } from './lattice.js';
 import { type PathStep, type RoutedConnection, viaColumnsOf } from './routed.js';
 import { type CostModel, VIA_COST } from './search.js';
 
@@ -64,6 +65,23 @@ function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: Route
 export function conflictsOf(context: RouterContext, connection: RoutedConnection): number {
   const { entries, nodes, vias } = crowdedPlaces(context, connection);
   return entries.length + nodes.length + vias.length;
+}
+
+/**
+ * Pads where a long neck could relieve a conflict on this connection. The net must still be stamped.
+ */
+export function crowdedPadsOf(context: RouterContext, connection: RoutedConnection): number[] {
+  const { board, rules, profiles, lattice, access } = context;
+  const { entries, nodes, vias } = crowdedPlaces(context, connection);
+  const places = [
+    ...entries.flatMap((entry) => access.entries[entry]?.end ?? []),
+    ...nodes.map(({ column }) => pointOf(lattice, column)),
+    ...vias.map((column) => pointOf(lattice, column)),
+  ];
+  return (board.nets[connection.net]?.pads ?? []).filter((index) => {
+    const pad = board.pads[index];
+    return pad !== undefined && canNeckTo(rules, profiles, pad, places);
+  });
 }
 
 /**

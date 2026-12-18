@@ -33,7 +33,7 @@ describe('pitchFor and rho', () => {
     expect(rho(4002, 1017)).toBeCloseTo(4066.1, 1);
   });
 
-  it.each([4, 8, 16] as const)('gives the smallest pitch at which parallel wires are legal %d nodes apart', (k) => {
+  it.each([2, 4, 8, 16] as const)('gives the smallest pitch at which parallel wires are legal %d nodes apart', (k) => {
     for (let finest = 100; finest <= 30_000; finest += 37) {
       const pitch = pitchFor(finest, k);
       expect(k * pitch).toBeGreaterThanOrEqual(rho(finest + GUARD, pitch));

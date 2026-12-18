@@ -7,7 +7,7 @@ import { cleanupWiring } from './cleanup.js';
 import { type Clock, startClock } from './clock.js';
 import type { RouterContext } from './context.js';
 import { type Lattice, buildLattice, pitchFor } from './lattice.js';
-import { conflictsOf, negotiatedCost, pressureOf, recordConflict } from './negotiate.js';
+import { conflictsOf, crowdedPadsOf, negotiatedCost, pressureOf, recordConflict } from './negotiate.js';
 import { netOrder } from './net-order.js';
 import { createOccupancy } from './occupancy.js';
 import { buildProfiles } from './profiles.js';
@@ -62,13 +62,12 @@ type StoppedBy = 'converged' | 'passes' | 'effort' | 'time';
 
 export interface RouteSession {
   /**
-   * Routes the nets in passes. A net may come too close to others at a price, and then is in conflict with them. Every
-   * pass after the first rips and reroutes the nets in conflict, at a higher price. If that does not help, or if a
-   * connection has no way past the fixed copper, all nets are routed anew on a lattice of half the pitch, as long as
-   * there is one. Connections that still have no way then get long necks at the pads that are cut off. The best result
-   * stays. It has converged when there is no conflict and no other pass would add a connection, also if some are
-   * missing, or when many passes on the finest lattice have not helped.
-   * If there still are conflicts when it stops, it rips connections until there are none.
+   * Reroutes nets in conflict at an increasing price. If the first reroute on a multilayer board stalls and
+   * costs too much, tries a coarser lattice once. Otherwise, stagnation leads to a finer lattice. After the
+   * initial attempt the router first gives other nets a chance to move, then tries long necks at crowded pads once.
+   * If fixed copper blocks a connection even on the finest lattice, retries with long necks at the cut-off
+   * pads, starting at the coarsest pitch that left the fewest blocked connections.
+   * Keeps the attempt with the fewest missing connections after ripping any remaining conflicts.
    * Rejects with a `DOMException` named `AbortError` if the signal is aborted.
    */
   run(hooks: RouteHooks): Promise<{ stoppedBy: StoppedBy; passes: number; expansions: number }>;
@@ -129,7 +128,7 @@ export function createRouteSession(
   /** The lattice of half the pitch. Null if there is none, or if `maxLatticeNodes` does not allow it. */
   const finerLattice = (): Lattice | null => {
     if (lattice.k === 16) return null;
-    const k = lattice.k === 4 ? 8 : 16;
+    const k = lattice.k === 2 ? 4 : lattice.k === 4 ? 8 : 16;
     const finer = buildLattice(board, profiles, { k, maxLatticeNodes });
     return finer.pitch === pitchFor(profiles.finest, k) ? finer : null;
   };
@@ -142,6 +141,11 @@ export function createRouteSession(
   };
   const inConflict = (context: RouterContext, nets: Iterable<NetId>): RoutedConnection[] =>
     [...nets].flatMap((net) => routed.get(net)?.connections ?? []).filter((connection) => conflictsOf(context, connection) > 0);
+  /** Pads within reach of a conflict that have not already been given long necks. */
+  const crowdedPads = (context: RouterContext): number[] => {
+    const pads = new Set(inConflict(context, routed.keys()).flatMap((connection) => crowdedPadsOf(context, connection)));
+    return [...pads].filter((pad) => !longNecks.has(pad));
+  };
   /** Rips the connection with the most conflicts until none has any. */
   const ripConflicts = (): void => {
     while (routed.size > 0) {
@@ -191,22 +195,25 @@ export function createRouteSession(
       return next.value;
     };
     /**
-     * Makes passes on the lattice in use. Returns why it stopped: `stuck` if other passes there seem to be no use, and
-     * `missing` if a connection has no way past the fixed copper, which other passes cannot change. The last attempt
-     * routes the others nevertheless.
+     * Stops early for a cheaper search (`coarsen`), stagnation (`stuck`) or a connection blocked by fixed
+     * copper (`missing`). On the last attempt, keeps routing the other nets even if a connection is blocked.
      */
-    const negotiate = async (order: readonly NetId[], isFirst: boolean, isLast: boolean): Promise<StoppedBy | 'stuck' | 'missing'> => {
+    const negotiate = async (order: readonly NetId[], isFirst: boolean, isLast: boolean): Promise<StoppedBy | 'stuck' | 'missing' | 'coarsen'> => {
       const context = prepare();
       const endpoints = fixedEndpoints(context);
       let [fewest, fewestAt] = [Infinity, 0];
+      /** Whether this pass reroutes every net, and whether one has done so after the conflicts stopped going down. */
+      let [isFull, hasRetried] = [true, false];
       for (let pass = 1; ; pass++) {
         if (passes >= maxPasses) return 'passes';
         passes += 1;
         await report('route');
-        const cost = negotiatedCost(pressureOf(pass));
+        // A crossing on the coarser lattice incurs about half as many occupied steps. Keep its price
+        // relative to a pair of vias, whose cost is independent of pitch.
+        const cost = negotiatedCost(pressureOf(pass) * (lattice.k === 2 ? 2 : 1));
         for (const id of order) {
           const net = toRoute.get(id);
-          if (net === undefined || (pass > 1 && inConflict(context, [id]).length === 0)) continue;
+          if (net === undefined || (!isFull && inConflict(context, [id]).length === 0)) continue;
           setRouted(context, { net: id, connections: [], missing: net.unrouted, cutOff: [] });
           const connections: RoutedConnection[] = [];
           // A net that is still in conflict may need a detour out of the windows that it was routed in before.
@@ -224,7 +231,19 @@ export function createRouteSession(
         const isMissing = countRouted() < toRoute.size;
         if (isMissing && !isLast) return 'missing';
         if (conflicts === 0) return 'converged';
-        if (pass - fewestAt >= (isFirst || isMissing ? PATIENCE : LAST_PATIENCE)) return 'stuck';
+        // The first selective pass still searches in windows. If it made no progress and even this average
+        // cost would exhaust the budget before a full round of negotiation, try a cheaper lattice once.
+        // The next pass would otherwise widen every remaining search to the whole board on every layer.
+        if (isFirst && passes === 2 && fewestAt < pass && lattice.layers.length > 1 && expansions * LAST_PATIENCE > effortLimit * passes) {
+          return 'coarsen';
+        }
+        isFull = false;
+        if (pass - fewestAt >= (isFirst || isMissing ? PATIENCE : LAST_PATIENCE)) {
+          if (isFirst || hasRetried) return 'stuck';
+          // Nets that are not in conflict may hold the places that the others need. Once, all nets are routed anew at
+          // the price that history has put on those places, and the patience starts over.
+          [isFull, hasRetried, fewest, fewestAt] = [true, true, conflicts, pass];
+        }
         for (const connection of found) recordConflict(context, connection);
       }
     };
@@ -235,23 +254,38 @@ export function createRouteSession(
       let best: Attempt | null = null;
       /** Of the lattices that nets were routed on, the coarsest with the fewest connections that have no way past the fixed copper. */
       let open = { lattice, blocked: Infinity };
-      let isLast = false;
+      /** Pads blocked by fixed copper keep their long necks throughout the final series of attempts. */
+      let cutOff: ReadonlySet<number> | undefined;
+      let triedCrowded = false;
       for (;;) {
+        const isLast = cutOff !== undefined;
         const finer = finerLattice();
         const isFirst = lattice.k === 4 && finer !== null && !isLast;
         const hasAccess = !isFirst || prepare().access.terminals.every(({ kind }) => kind !== 'none');
         const outcome = hasAccess ? await negotiate(order, isFirst, isLast) : 'missing';
         const blocked = countMissing();
         if (hasAccess && blocked < open.blocked) open = { lattice, blocked };
+        const crowded = outcome === 'stuck' && !isFirst && !triedCrowded ? crowdedPads(prepare()) : [];
         ripConflicts();
         if (best === null || countMissing() <= best.missing) best = { lattice, longNecks, nets: [...routed.values()], missing: countMissing() };
-        // A channel that just fits a wire can be too narrow for one lattice and open on the next.
-        const goesOn = outcome === 'missing' || (outcome === 'stuck' && finer !== null && !isLast);
+        if (outcome === 'coarsen') {
+          if (passes >= maxPasses) return 'passes';
+          moveTo({ lattice: buildLattice(board, profiles, { k: 2, maxLatticeNodes }), longNecks }, []);
+          continue;
+        }
+        // Wide wires that leave the pads of a row side by side can be too close on every lattice, where narrower ones
+        // would fit. Once, the pads near places in conflict get long necks, and all nets are routed anew on this lattice.
+        if (crowded.length > 0 && passes < maxPasses) {
+          triedCrowded = true;
+          moveTo({ lattice, longNecks: new Set([...longNecks, ...crowded]) }, []);
+          continue;
+        }
+        // A channel that just fits a wire can open on a finer lattice. Discard unsuccessful necks at crowded pads.
+        const goesOn = outcome === 'missing' || (outcome === 'stuck' && finer !== null);
         // Without another pass to make, this saves the maps.
         if (goesOn && passes < maxPasses) {
-          isLast = finer === null;
-          const cutOff = new Set([...routed.values()].flatMap((tree) => tree.cutOff));
-          moveTo(finer === null ? { lattice: open.lattice, longNecks: cutOff } : { lattice: finer, longNecks }, []);
+          if (finer === null) cutOff = new Set([...routed.values()].flatMap((tree) => tree.cutOff));
+          moveTo({ lattice: finer ?? open.lattice, longNecks: cutOff ?? new Set() }, []);
           continue;
         }
         if (countMissing() > best.missing) moveTo(best, best.nets);

@@ -50,7 +50,10 @@ interface Piece {
   readonly radius: number;
 }
 
-/** The index over the entry segments has at most about this many cells along each axis. */
+/**
+ * The index over the entry segments has at most about this many cells along each axis, and cells at least as large as
+ * the entry segments on average. Long necks are many and long, and would fill many small cells each.
+ */
 const ENTRY_CELLS = 256;
 
 export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, maps: StaticMaps, access: Access): Occupancy {
@@ -80,7 +83,9 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
 
   const entryCounts = new Uint16Array(access.entries.length);
   const entryShapes = access.entries.map(({ anchor, end, width }) => capsule(anchor, end, width / 2));
-  const entryIndex = buildGridIndex(entryShapes.map(bbox), Math.max(1, (Math.max(nx, ny) * pitch) / ENTRY_CELLS));
+  const entryBoxes = entryShapes.map(bbox);
+  const meanSide = entryBoxes.reduce((sum, box) => sum + Math.max(box.maxX - box.minX, box.maxY - box.minY), 0) / Math.max(1, entryBoxes.length);
+  const entryIndex = buildGridIndex(entryBoxes, Math.max(1, (Math.max(nx, ny) * pitch) / ENTRY_CELLS, meanSide));
   const widestClearance = Math.max(0, ...profiles.wire.map(({ clearance }) => clearance));
 
   const piecesOf = (net: RoutedNet): Piece[] => {

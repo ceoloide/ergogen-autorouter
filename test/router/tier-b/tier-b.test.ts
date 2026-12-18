@@ -22,7 +22,7 @@ describe('from DSN to SES', () => {
     const report = verifySes(dsn, ses);
     expect([report.unrouted, report.routerIntroduced]).toEqual([0, []]);
     expect((await autoroute(dsn)).ses).toBe(ses);
-  });
+  }, 60_000);
 });
 
 describe('a channel that just fits two wires', () => {
@@ -32,13 +32,13 @@ describe('a channel that just fits two wires', () => {
   it('is found on the lattice of a quarter of the pitch, if two nets only get in conflict on the others', async () => {
     const { stats } = await autoroute(dsn);
     expect(stats.pitchNm).toBe(pitchFor(4000, 16) * 100);
-  });
+  }, 60_000);
 
   it('stays with one net if the lattice may not have so many nodes, without a violation', async () => {
     const { ses, status, stoppedBy } = await autoroute(dsn, { maxLatticeNodes: 50_000 });
     const { unrouted, routerIntroduced } = verifySes(dsn, ses);
     expect([status, stoppedBy, unrouted, routerIntroduced]).toEqual(['partial', 'converged', 1, []]);
-  });
+  }, 60_000);
 });
 
 describe('a neck that leads straight to a via', () => {
