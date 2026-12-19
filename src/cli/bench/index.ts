@@ -6,6 +6,7 @@ import { accessCommand } from './access.js';
 import { calibrateCommand } from './calibrate.js';
 import { type BenchCommand, PATH_FLAGS } from './command.js';
 import { kicadExportCommand } from './kicad-export.js';
+import { kicadRoundtripCommand } from './kicad-roundtrip.js';
 import { isSetName, manifestCommand } from './manifest.js';
 import { parseCommand } from './parse.js';
 import { routeCommand } from './route.js';
@@ -17,6 +18,7 @@ const COMMANDS: ReadonlyMap<string, BenchCommand> = new Map([
   ['access', accessCommand],
   ['route', routeCommand],
   ['kicad-export', kicadExportCommand],
+  ['kicad-roundtrip', kicadRoundtripCommand],
 ]);
 
 /** Runs a bench command and writes its summary to `<out>/<command>[-<set>].json`. Returns 0 iff its gate is met. */

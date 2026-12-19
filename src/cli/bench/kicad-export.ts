@@ -1,12 +1,12 @@
 import { join } from 'node:path';
-import { UsageError, textFlag } from '../args.js';
+import { type FlagValues, UsageError, textFlag } from '../args.js';
 import type { BenchCommand } from './command.js';
 import type { KicadExportResult } from './jobs/kicad-export.js';
 import { selectErgogenBoards } from './route.js';
 import { type BoardJob, type BoardOutcome, runJobs } from './runner.js';
 
 /** The board file of each variant: as committed, and as loaded and saved by KiCad 10. */
-const VARIANTS: ReadonlyMap<string, string> = new Map([
+export const VARIANTS: ReadonlyMap<string, string> = new Map([
   ['committed', 'unrouted.kicad_pcb'],
   ['kicad10', 'unrouted.kicad10.kicad_pcb'],
 ]);
@@ -33,9 +33,7 @@ export const kicadExportCommand: BenchCommand = {
   run: async (args) => {
     if (args.set !== undefined) throw new UsageError('kicad-export compares ergogen-bench boards: use --ergogen-set or --board, not --set');
     if ((textFlag(args.flags, 'ergogen-set') === undefined) === (args.boards.length === 0)) throw new UsageError('kicad-export needs one of --ergogen-set and --board');
-    const variant = textFlag(args.flags, 'variant') ?? 'committed';
-    const variants = variant === 'both' ? [...VARIANTS.keys()] : [variant];
-    if (!variants.every((name) => VARIANTS.has(name))) throw new UsageError(`--variant must be committed, kicad10 or both, not "${variant}"`);
+    const variants = variantsOf(args.flags);
     const { root, ids } = selectErgogenBoards(args);
     if (ids.length === 0) throw new UsageError('no board is selected, so there is nothing to gate');
 
@@ -67,13 +65,22 @@ export const kicadExportCommand: BenchCommand = {
   },
 };
 
+/** The variants of `--variant committed|kicad10|both`, `committed` without it. */
+export function variantsOf(flags: FlagValues): string[] {
+  const variant = textFlag(flags, 'variant') ?? 'committed';
+  const variants = variant === 'both' ? [...VARIANTS.keys()] : [variant];
+  if (!variants.every((name) => VARIANTS.has(name))) throw new UsageError(`--variant must be committed, kicad10 or both, not "${variant}"`);
+  return variants;
+}
+
 function recordOf(variant: string, { board, status, error, result }: BoardOutcome<KicadExportResult>): ExportRecord {
   if (result === undefined) return { board, variant, passed: false, problems: [`${status}: ${error ?? ''}`] };
   const problems = [...result.errors, ...result.mismatches];
   return { board, variant, passed: problems.length === 0, problems, result };
 }
 
-const counts = (byKind: Readonly<Record<string, number>>): string => {
+/** Such as `clearance 2, short 1`, by kind in alphabetical order; `none` if empty. */
+export const counts = (byKind: Readonly<Record<string, number>>): string => {
   const entries = Object.entries(byKind).sort(([a], [b]) => (a < b ? -1 : 1));
   return entries.length === 0 ? 'none' : entries.map(([kind, count]) => `${kind} ${count}`).join(', ');
 };

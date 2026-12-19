@@ -1,39 +1,50 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { type AutorouteOptions, autoroute } from '../../index.js';
-import { type FlagValues, RULE_FLAGS, UsageError, countFlag, readArgs, ruleOptions, textFlag } from '../args.js';
+import { type AutorouteOptions, type AutorouteResult, type RuleOptions, autoroute } from '../../index.js';
+import { type FlagConfig, type FlagValues, RULE_FLAGS, UsageError, countFlag, readArgs, ruleOptions, textFlag } from '../args.js';
+
+/** The flags of `route`, but for `-o`. `kicad route` takes them too. */
+export const ROUTE_FLAGS = {
+  seed: { type: 'string' },
+  'max-passes': { type: 'string' },
+  'effort-limit': { type: 'string' },
+  'time-limit-ms': { type: 'string' },
+  'layer-direction': { type: 'string', multiple: true },
+  ...RULE_FLAGS,
+  json: { type: 'boolean' },
+} as const satisfies FlagConfig;
 
 /** Routes a DSN and writes the SES, also if connections are missing. Returns 0 iff none is. */
 export async function route(args: readonly string[]): Promise<number> {
-  const { flags, positionals } = readArgs(args, {
-    output: { type: 'string', short: 'o' },
-    seed: { type: 'string' },
-    'max-passes': { type: 'string' },
-    'effort-limit': { type: 'string' },
-    'time-limit-ms': { type: 'string' },
-    'layer-direction': { type: 'string', multiple: true },
-    ...RULE_FLAGS,
-    json: { type: 'boolean' },
-  });
+  const { flags, positionals } = readArgs(args, { output: { type: 'string', short: 'o' }, ...ROUTE_FLAGS });
   const [dsnPath, ...extra] = positionals;
   const sesPath = textFlag(flags, 'output');
   if (dsnPath === undefined || extra.length > 0 || !sesPath) throw new UsageError('route takes one DSN file, and -o with the SES file to write');
 
+  const options = autorouteOptions(flags, ruleOptions(flags));
+  const { ses, ...result } = await autoroute(readFileSync(dsnPath, 'utf8'), options);
+  writeFileSync(sesPath, ses);
+  return printResult(result, flags);
+}
+
+/** `rules` with the options of the other flags of `ROUTE_FLAGS`. */
+export function autorouteOptions(flags: FlagValues, rules: RuleOptions): AutorouteOptions {
   const seed = countFlag(flags, 'seed');
   const maxPasses = countFlag(flags, 'max-passes');
   const effortLimit = countFlag(flags, 'effort-limit');
   const timeLimitMs = countFlag(flags, 'time-limit-ms');
   const layerDirections = layerDirectionsOf(flags['layer-direction']);
-  const options: AutorouteOptions = {
-    ...ruleOptions(flags),
+  return {
+    ...rules,
     ...(seed === undefined ? {} : { seed }),
     ...(maxPasses === undefined ? {} : { maxPasses }),
     ...(effortLimit === undefined ? {} : { effortLimit }),
     ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
     ...(layerDirections === undefined ? {} : { layerDirections }),
   };
+}
 
-  const { ses, ...result } = await autoroute(readFileSync(dsnPath, 'utf8'), options);
-  writeFileSync(sesPath, ses);
+/** Prints the result of `autoroute` but its SES, as JSON with `--json`. Returns 0 iff it is complete. */
+export function printResult(result: Omit<AutorouteResult, 'ses'>, flags: FlagValues): number {
   if (flags['json'] === true) {
     console.log(JSON.stringify(result));
   } else {

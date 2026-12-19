@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { UsageError } from './args.js';
 import { bench } from './bench/index.js';
+import { kicad } from './commands/kicad.js';
 import { route } from './commands/route.js';
 import { verify } from './verify.js';
 
@@ -10,25 +11,41 @@ const USAGE = `usage:
                            [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
   ergogen-autorouter verify <board.dsn> [<board.ses>] [--rules <file.json>] [--edge-clearance <µm>] [--hole-clearance <µm>]
                             [--min-neck-width <µm>] [--json]
+  ergogen-autorouter kicad export <board.kicad_pcb> -o <out.dsn>
+  ergogen-autorouter kicad apply <board.kicad_pcb> <routed.ses> -o <routed.kicad_pcb> [--dru <file.kicad_dru>] [<rule flags>]
+  ergogen-autorouter kicad route <board.kicad_pcb> -o <routed.kicad_pcb> [--dru <file.kicad_dru>] [<flags of route>]
+  ergogen-autorouter kicad dru <rules.kicad_dru> [--json]
   ergogen-autorouter bench manifest [--check] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench parse --pcbench-dir <dir> --ergogen-bench-dir <dir>
   ergogen-autorouter bench calibrate [--write-ledger] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench access [--set <name>] --pcbench-dir <dir>
   ergogen-autorouter bench route --set <name> --pcbench-dir <dir> [<bench route flags>]
   ergogen-autorouter bench route (--ergogen-set required|secondary|all | --board <id> ...) --ergogen-bench-dir <dir> [<bench route flags>]
+  ergogen-autorouter bench kicad-export (--ergogen-set required|secondary|all | --board <id> ...) --ergogen-bench-dir <dir>
+                                       [--variant committed|kicad10|both]
+  ergogen-autorouter bench kicad-roundtrip (--ergogen-set required|secondary|all | --board <id> ...) --ergogen-bench-dir <dir>
+                                          [<bench kicad-roundtrip flags>]
 bench flags:
   --pcbench-dir <dir> (env PCBENCH_DIR)  --ergogen-bench-dir <dir> (env ERGOGEN_BENCH_DIR)
   --baseline <json> (env PCBENCH_BASELINE_JSON)
   --set <name>  --board <id> (repeatable)  --jobs <n>  --out <dir> (default bench-out)
 bench route flags:
   --edge-clearance <µm>  --hole-clearance <µm>  --repeat <n>  --min-clean <0..1> (default 1)  --report-only
-rule flags of route and verify:
+bench kicad-roundtrip flags:
+  --variant committed|kicad10|both (default committed)  --dru (with the board's board.kicad_dru)  --edge-clearance <µm>
+  --hole-clearance <µm>  --repeat <n>  --report-only
+rule flags of route, verify and kicad apply:
   --rules <file.json>  RuleOptions as JSON, lengths in µm; the other rule flags override it
+  --edge-clearance <µm>  --hole-clearance <µm>  --min-neck-width <µm>
+rule layers, each over the one before:
+  kicad route and kicad apply: KiCad's defaults (edge 500 µm, hole 250 µm), --dru, --rules, the other rule flags
+  bench kicad-roundtrip: KiCad's defaults, the rule_profile of board.json, board.kicad_dru with --dru, the flags
 exit codes: 0 complete, clean or gate met, 1 partial, not clean or gate missed, 2 usage or input error`;
 
 async function main([command, ...args]: readonly string[]): Promise<number> {
   if (command === 'route') return route(args);
   if (command === 'verify') return verify(args);
+  if (command === 'kicad') return kicad(args);
   if (command === 'bench') return bench(args);
   throw new UsageError(command === undefined ? 'a command is needed' : `unknown command "${command}"`);
 }
