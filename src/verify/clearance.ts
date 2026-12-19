@@ -14,7 +14,7 @@ export interface CopperItem {
   readonly copper: readonly { readonly layer: LayerId; readonly shape: Shape }[];
 }
 
-/** The pads and the input wiring in board order, then the routed wiring. A via is on every layer. */
+/** The pads and the input wiring in board order, then the routed wiring. A via is on the layers of its padstack. */
 export function copperItems(board: Board, routed: Wiring): CopperItem[] {
   return [
     ...board.pads.map(({ net, smd, copper }, index): CopperItem => ({
@@ -27,7 +27,7 @@ export function copperItems(board: Board, routed: Wiring): CopperItem[] {
   ];
 }
 
-function wiringItems({ layers, vias: padstacks }: Board, { wires, vias }: Wiring, origin: ItemOrigin): CopperItem[] {
+function wiringItems({ vias: padstacks }: Board, { wires, vias }: Wiring, origin: ItemOrigin): CopperItem[] {
   const item = (kind: 'wire' | 'via', index: number, net: NetId | null, copper: CopperItem['copper']): CopperItem => ({
     ref: { kind, index, origin, net },
     rule: { kind, net },
@@ -39,8 +39,9 @@ function wiringItems({ layers, vias: padstacks }: Board, { wires, vias }: Wiring
       return item('wire', index, net, segments.map((shape) => ({ layer, shape })));
     }),
     ...vias.map(({ net, at, via }, index) => {
-      const shape = circle(at, (padstacks[via]?.diameter ?? 0) / 2);
-      return item('via', index, net, layers.map(({ id }) => ({ layer: id, shape })));
+      const padstack = padstacks[via];
+      const shape = circle(at, (padstack?.diameter ?? 0) / 2);
+      return item('via', index, net, (padstack?.layers ?? []).map((layer) => ({ layer, shape })));
     }),
   ];
 }

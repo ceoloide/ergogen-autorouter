@@ -74,7 +74,7 @@ const EXAMPLES: Readonly<Record<string, readonly [severity: 'error' | 'warning',
     { ...padstack('(shape (circle F 600))'), wiring: '(via P 0 0)' },
   ],
   'unsupported-attach': ['warning', padstack('(attach on)')],
-  'unsupported-use-via': ['warning', { network: '(class C)' }, { network: '(class C (circuit (use_via V W)))', library: '(padstack W (shape (circle F 800)) (shape (circle B 800)))' }],
+  'unsupported-use-via': ['warning', { network: '(class C)' }],
   'unsupported-clearance-type': [
     'warning',
     { rule: '(rule (width 200) (clearance 200) (clearance 50 (type smd_smd)) (clearance 100 (type wire_via)))' },
@@ -117,10 +117,11 @@ describe('the table of unsupported constructs', () => {
     expect(outcome(text)).toEqual([]);
   });
 
-  it('uses the first via of a class that names several, and that of the structure if it names none', () => {
+  it('gives a class every via that it names, the first as its primary via, and that of the structure if it names none', () => {
     const library = '(padstack W (shape (circle F 800)) (shape (circle B 800)))';
     const { board } = buildBoard(parse(dsn({ library, network: '(class C (circuit (use_via W V))) (class D)' })));
     expect(board?.classes.map(({ via }) => board.vias[via]?.name)).toEqual(['W', 'V']);
+    expect(board?.classes.map(({ vias }) => vias.map((id) => board.vias[id]?.name))).toEqual([['W', 'V'], ['V']]);
   });
 
   it.each([

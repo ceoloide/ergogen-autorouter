@@ -69,8 +69,8 @@ describe('exportKicadPcb: the mapping', () => {
     const vias = '(via (at 5 5) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")) (via (at 6 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")) (via (at 7 5) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu"))';
     const { board: built, dsn } = exported(board(vias));
     expect(built.vias).toEqual([
-      { name: 'Via[0-1]_600:300_um', diameter: 6000 },
-      { name: 'Via[0-1]_800:400_um', diameter: 8000 },
+      { name: 'Via[0-1]_600:300_um', diameter: 6000, layers: [0, 1] },
+      { name: 'Via[0-1]_800:400_um', diameter: 8000, layers: [0, 1] },
     ]);
     expect(built.wiring.vias.map(({ via }) => via)).toEqual([1, 0, 1]);
     expect(dsn).toContain('(use_via Via[0-1]_600:300_um)');
@@ -102,6 +102,6 @@ describe('exportKicadPcb: the mapping', () => {
   it('exports a one-layer board', () => {
     const { board: built } = exported(board(footprint('U1', '10 10', PAD), '(0 "F.Cu" signal)'));
     expect(built.layers.map(({ name }) => name)).toEqual(['F.Cu']);
-    expect(built.vias).toEqual([{ name: 'Via[0-0]_600:300_um', diameter: 6000 }]);
+    expect(built.vias).toEqual([{ name: 'Via[0-0]_600:300_um', diameter: 6000, layers: [0] }]);
   });
 });

@@ -34,10 +34,10 @@ describe('nets and classes', () => {
   });
 
   it('reads the classes, with a zero clearance and a 6 µm width', () => {
-    expect(board.vias).toEqual([{ name: 'Small', diameter: 6000 }, { name: 'Large', diameter: 8000 }]);
+    expect(board.vias).toEqual([{ name: 'Small', diameter: 6000, layers: [0, 1] }, { name: 'Large', diameter: 8000, layers: [0, 1] }]);
     expect(board.classes.slice(0, 2)).toEqual([
-      { name: 'Default', width: 2500, clearance: 2001, via: 0 },
-      { name: 'Power', width: 60, clearance: 0, via: 1 },
+      { name: 'Default', width: 2500, clearance: 2001, via: 0, vias: [0] },
+      { name: 'Power', width: 60, clearance: 0, via: 1, vias: [1] },
     ]);
     expect(board.defaults).toEqual({ width: 2000, clearance: 1500, smdSmdClearance: 500 });
   });
@@ -47,7 +47,7 @@ describe('nets and classes', () => {
     expect(board.nets.map(({ name, classId }) => [name, board.classes[classId]?.name])).toEqual([
       ['GND', 'Power'], ['SIG', 'Default'], ['LOOSE', 'structure-default'], ['Pour', 'Power'],
     ]);
-    expect(board.classes[2]).toEqual({ name: 'structure-default', width: 2000, clearance: 1500, via: 0 });
+    expect(board.classes[2]).toEqual({ name: 'structure-default', width: 2000, clearance: 1500, via: 0, vias: [0] });
     expect(board.classes).toHaveLength(3);
   });
 
@@ -58,7 +58,7 @@ describe('nets and classes', () => {
 
   it('adds no class when every net has one, and takes missing class rules from the structure', () => {
     const { classes } = buildClean(dsn({ network: '(net A) (class C A (circuit (use_via V)))' }));
-    expect(classes).toEqual([{ name: 'C', width: 2000, clearance: 2000, via: 0 }]);
+    expect(classes).toEqual([{ name: 'C', width: 2000, clearance: 2000, via: 0, vias: [0] }]);
   });
 
   it('keeps a net in the first of two classes, with a warning', () => {
@@ -156,7 +156,7 @@ describe('input wiring', () => {
   });
 
   it('keeps every via with its own padstack; an undeclared net becomes a net without pads', () => {
-    expect(board.vias).toEqual([{ name: 'Via', diameter: 6000 }, { name: 'Old', diameter: 9000 }]);
+    expect(board.vias).toEqual([{ name: 'Via', diameter: 6000, layers: [0, 1] }, { name: 'Old', diameter: 9000, layers: [0, 1] }]);
     expect(board.wiring.vias).toEqual([
       { net: 0, at: { x: 30002, y: -20000 }, via: 0, origin: 'input' },
       { net: 1, at: { x: 90000, y: -90000 }, via: 1, origin: 'input' },

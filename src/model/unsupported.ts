@@ -1,7 +1,7 @@
 import type { Diagnostic } from '../dsn/diagnostics.js';
 import type { Dec, DsnDocument, DsnShape, DsnXY } from '../dsn/document.js';
 import { decimalToUnits } from '../geom/units.js';
-import type { Layer } from './board.js';
+import type { Layer, LayerId } from './board.js';
 
 /** Every supported DSN has lengths in µm with a resolution of 0.1 µm, which is one unit. */
 export const UNITS_PER_UM = 10;
@@ -46,24 +46,28 @@ export function regionCorners(shape: DsnShape): readonly DsnXY[] | null {
   return corners.length >= 3 ? corners : null;
 }
 
-/** The diameter in units of a padstack that is the same centred circle on every layer. */
-export function viaDiameter({ shapes }: Padstack, layers: readonly { readonly name: string }[]): number | null {
+/**
+ * The diameter in units and the layers of a padstack that is the same centred circle on each of two or more adjacent
+ * layers, or on the one layer of a board that has one: a through, blind or buried via. Layers are indices into
+ * `layers`, in ascending order.
+ */
+export function viaSpan({ shapes }: Padstack, layers: readonly { readonly name: string }[]): { diameter: number; layers: LayerId[] } | null {
   const first = shapes[0];
   if (first?.kind !== 'circle') return null;
   const diameter = unitsOrNaN(first.diameter);
-  const isThrough =
-    diameter > 0 &&
-    shapes.length === layers.length &&
-    layers.every(({ name }) =>
-      shapes.some(
-        (shape) =>
-          shape.kind === 'circle' &&
-          shape.layer === name &&
-          unitsOrNaN(shape.diameter) === diameter &&
-          (shape.center === undefined || (unitsOrNaN(shape.center.x) === 0 && unitsOrNaN(shape.center.y) === 0)),
-      ),
-    );
-  return isThrough ? diameter : null;
+  // -1, which sorts first, for a shape that does not match the first.
+  const ids = shapes
+    .map((shape) =>
+      shape.kind === 'circle' &&
+      unitsOrNaN(shape.diameter) === diameter &&
+      (shape.center === undefined || (unitsOrNaN(shape.center.x) === 0 && unitsOrNaN(shape.center.y) === 0))
+        ? layers.findIndex(({ name }) => name === shape.layer)
+        : -1,
+    )
+    .sort((a, b) => a - b);
+  const from = ids[0] ?? -1;
+  const isSpan = diameter > 0 && ids.length >= Math.min(2, layers.length) && from >= 0 && ids.every((id, index) => id === from + index);
+  return isSpan ? { diameter, layers: ids } : null;
 }
 
 /** The names of all padstacks used as a via, each once: those of the structure first. */
@@ -178,8 +182,11 @@ export const UNSUPPORTED: readonly UnsupportedConstruct[] = [
     find: (document) => {
       const viaNames = viaPadstackNames(document);
       return document.library.padstacks
-        .filter((padstack) => viaNames.includes(padstack.id) && viaDiameter(padstack, document.structure.layers) === null)
-        .map(({ id }) => ({ message: `via padstack "${id}" is not one circle of one diameter on every layer`, path: 'pcb/library/padstack' }));
+        .filter((padstack) => viaNames.includes(padstack.id) && viaSpan(padstack, document.structure.layers) === null)
+        .map(({ id }) => ({
+          message: `via padstack "${id}" is not one centred circle of one diameter on each of two or more adjacent layers`,
+          path: 'pcb/library/padstack',
+        }));
     },
   },
   {
@@ -195,11 +202,8 @@ export const UNSUPPORTED: readonly UnsupportedConstruct[] = [
     severity: 'warning',
     find: ({ network }) =>
       network.classes
-        .filter(({ useVia }) => useVia.length !== 1)
-        .map(({ name, useVia }) => ({
-          message: `class "${name}" names ${useVia.length} vias, not one: the first ${useVia.length === 0 ? 'via of the structure' : 'of them'} is used`,
-          path: 'pcb/network/class',
-        })),
+        .filter(({ useVia }) => useVia.length === 0)
+        .map(({ name }) => ({ message: `class "${name}" names no via: the first via of the structure is used`, path: 'pcb/network/class' })),
   },
   {
     code: 'unsupported-clearance-type',

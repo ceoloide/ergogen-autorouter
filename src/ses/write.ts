@@ -68,14 +68,14 @@ function componentLines({ components }: Board): string[] {
   );
 }
 
-/** The padstacks that `vias` use, in board order. */
+/** The padstacks that `vias` use, in board order, each with a circle on each of its layers. */
 function padstackLines({ vias: padstacks, layers }: Board, vias: readonly Via[]): string[] {
   const used = new Set(vias.map(({ via }) => via));
   return padstacks
     .filter((_, id) => used.has(id))
-    .flatMap(({ name, diameter }) =>
+    .flatMap(({ name, diameter, layers: span }) =>
       block(`padstack ${token(name)}`, [
-        ...layers.map((layer) => `(shape (circle ${token(layer.name)} ${diameter} 0 0))`),
+        ...span.map((layer) => `(shape (circle ${nameAt(layers, layer)} ${diameter} 0 0))`),
         '(attach off)',
       ]),
     );

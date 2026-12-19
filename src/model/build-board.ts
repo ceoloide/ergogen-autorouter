@@ -8,7 +8,7 @@ import { MAX_COORD, decimalToFine, decimalToUnits } from '../geom/units.js';
 import type { Board, Component, Cutout, Hole, Layer, LayerId, Net, NetClass, NetId, Pad, Plane, RuleArea, ViaPadstack, Wiring } from './board.js';
 import { normaliseBoard } from './normalise.js';
 import { resolvePinRef } from './pin-refs.js';
-import { UNITS_PER_UM, findUnsupported, layerType, regionCorners, viaDiameter, viaPadstackNames } from './unsupported.js';
+import { UNITS_PER_UM, findUnsupported, layerType, regionCorners, viaPadstackNames, viaSpan } from './unsupported.js';
 
 /** Thrown by the functions that cannot return diagnostics. `buildBoard` returns them instead. */
 export class UnsupportedBoardError extends Error {
@@ -229,9 +229,9 @@ function buildLayers({ layers, planes }: DsnDocument['structure']): Layer[] {
 function buildVias(document: DsnDocument, padstacks: Padstacks, log: Log): ViaPadstack[] {
   return viaPadstackNames(document).map((name) => {
     const padstack = padstacks.get(name);
-    if (padstack !== undefined) return { name, diameter: supported(viaDiameter(padstack, document.structure.layers)) };
+    if (padstack !== undefined) return { name, ...supported(viaSpan(padstack, document.structure.layers)) };
     log.error('unknown-padstack', 'pcb/library/padstack', `via padstack "${name}" is not in the library`);
-    return { name, diameter: 0 };
+    return { name, diameter: 0, layers: [] };
   });
 }
 
@@ -291,7 +291,8 @@ function buildClasses(
 ): { classes: NetClass[]; classIds: number[] } {
   const path = 'pcb/network/class';
   const buildClass = (name: string, useVia: readonly string[], rule: DsnRule): NetClass => {
-    const via = viaIds.get(useVia[0] ?? structure.vias[0] ?? '');
+    const vias = [...new Set((useVia.length === 0 ? structure.vias.slice(0, 1) : useVia).flatMap((via) => viaIds.get(via) ?? []))];
+    const [via] = vias;
     if (via === undefined) log.error('no-via', path, `class "${name}" has no via, and neither has the structure`);
     const clearance = untyped(rule);
     return {
@@ -299,6 +300,7 @@ function buildClasses(
       width: rule.width === undefined ? defaults.width : log.length(rule.width, path),
       clearance: clearance === undefined ? defaults.clearance : log.length(clearance, path),
       via: via ?? 0,
+      vias: via === undefined ? [0] : vias,
     };
   };
   const classes = network.classes.map(({ name, useVia, rule }) => buildClass(name, useVia, rule));

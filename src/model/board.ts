@@ -23,14 +23,18 @@ export interface NetClass {
   readonly name: string;
   readonly width: number;
   readonly clearance: number;
-  /** Index into `Board.vias`. */
+  /** Index into `Board.vias`: the primary via of the class, which is `vias[0]`. */
   readonly via: number;
+  /** Indices into `Board.vias`: every via that the class may use, each once (length >= 1). */
+  readonly vias: readonly number[];
 }
 
-/** A through via: one circle of this diameter on every layer. */
+/** A through, blind or buried via: one centred circle of this diameter on each of its layers. */
 export interface ViaPadstack {
   readonly name: string;
   readonly diameter: number;
+  /** The adjacent layers that the via spans, in ascending order: at least two, or the one layer of a one-layer board. */
+  readonly layers: readonly LayerId[];
 }
 
 export interface Net {
