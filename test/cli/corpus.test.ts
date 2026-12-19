@@ -12,10 +12,10 @@ beforeAll(() => {
   root = join(dir, 'root');
   mkdirSync(join(root, 'board'), { recursive: true });
   mkdirSync(join(dir, 'root-2'));
-  for (const name of ['root/catalog.json', 'root/board/a.dsn', 'root/board/a.kicad_pcb', 'root/..a.dsn', 'root-2/b.dsn', 'outside.dsn']) {
+  for (const name of ['root/catalog.json', 'root/board/a.dsn', 'root/board/a.kicad_pcb', 'root/board/a.kicad_dru', 'root/board/a.kicad_pro', 'root/..a.dsn', 'root-2/b.dsn', 'outside.dsn']) {
     writeFileSync(join(dir, name), `text of ${name}`);
   }
-  symlinkSync(join(root, 'board/a.kicad_pcb'), join(root, 'board/disguised.dsn'));
+  symlinkSync(join(root, 'board/a.kicad_pro'), join(root, 'board/disguised.dsn'));
   symlinkSync(join(dir, 'outside.dsn'), join(root, 'board/escape.dsn'));
   symlinkSync(root, join(dir, 'link-to-root'));
 });
@@ -25,7 +25,7 @@ afterAll(() => {
 });
 
 describe('openCorpusFile', () => {
-  it.each(['root/catalog.json', 'root/board/a.dsn', 'root/..a.dsn', 'root-2/b.dsn'])('reads %s', (name) => {
+  it.each(['root/catalog.json', 'root/board/a.dsn', 'root/board/a.kicad_pcb', 'root/board/a.kicad_dru', 'root/..a.dsn', 'root-2/b.dsn'])('reads %s', (name) => {
     expect(openCorpusFile([root, join(dir, 'root-2')], join(dir, name))).toBe(`text of ${name}`);
   });
 
@@ -34,8 +34,8 @@ describe('openCorpusFile', () => {
     expect(openCorpusFile([join(dir, 'link-to-root')], join(dir, 'link-to-root/board/a.dsn'))).toBe('text of root/board/a.dsn');
   });
 
-  it.each(['root/board/a.kicad_pcb', 'root/board/disguised.dsn', 'root/board/missing.kicad_pcb', 'root/board'])('rejects %s, which is not a .dsn or .json file', (name) => {
-    expect(() => openCorpusFile([root], join(dir, name))).toThrow('is not a .dsn or .json file');
+  it.each(['root/board/a.kicad_pro', 'root/board/disguised.dsn', 'root/board/missing.kicad_pro', 'root/board'])('rejects %s, which is not a .dsn, .json, .kicad_pcb or .kicad_dru file', (name) => {
+    expect(() => openCorpusFile([root], join(dir, name))).toThrow('is not a .dsn, .json, .kicad_pcb or .kicad_dru file');
   });
 
   it.each(['outside.dsn', 'root/../outside.dsn', 'root-2/b.dsn', 'root/board/escape.dsn'])('rejects %s, which is outside the roots', (name) => {

@@ -143,8 +143,25 @@ function selectPcbench(args: BenchArgs, set: SetName): Selected[] {
 }
 
 function selectErgogen(args: BenchArgs): Selected[] {
+  if ((textFlag(args.flags, 'ergogen-set') === undefined) === (args.boards.length === 0)) {
+    throw new UsageError('route needs one of --set, --ergogen-set and --board');
+  }
+  const { root, ids, readJson } = selectErgogenBoards(args);
+  return ids.map((id) => ({
+    board: id,
+    dsnPath: join(root, 'boards', id, 'unrouted.dsn'),
+    timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
+    root,
+    rules: rulesOf(args, profileOf(readJson(id, 'board.json'))),
+  }));
+}
+
+/**
+ * The ergogen-bench boards of `--ergogen-set`, of `all` without it, restricted to those of `--board` if it is given, in
+ * catalog order. `readJson` reads a JSON file under `boards/`. Throws `UsageError` for an unknown set or board.
+ */
+export function selectErgogenBoards(args: BenchArgs): { root: string; ids: string[]; readJson: (...path: readonly string[]) => unknown } {
   const set = textFlag(args.flags, 'ergogen-set');
-  if ((set === undefined) === (args.boards.length === 0)) throw new UsageError('route needs one of --set, --ergogen-set and --board');
   const priorities = ERGOGEN_SETS.get(set ?? 'all');
   if (priorities === undefined) throw new UsageError(`there is no ergogen-bench set "${set}", only ${[...ERGOGEN_SETS.keys()].join(', ')}`);
 
@@ -155,15 +172,7 @@ function selectErgogen(args: BenchArgs): Selected[] {
     .map((entry) => stringAt(entry, 'board_id'));
   const unknown = args.boards.find((id) => !ids.includes(id));
   if (unknown !== undefined) throw new UsageError(`there is no board "${unknown}" in ergogen-bench`);
-  return ids
-    .filter((id) => args.boards.length === 0 || args.boards.includes(id))
-    .map((id) => ({
-      board: id,
-      dsnPath: join(root, 'boards', id, 'unrouted.dsn'),
-      timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
-      root,
-      rules: rulesOf(args, profileOf(readJson(id, 'board.json'))),
-    }));
+  return { root, ids: ids.filter((id) => args.boards.length === 0 || args.boards.includes(id)), readJson };
 }
 
 /** The `rule_profile` of a `board.json`, which not every board has. */
