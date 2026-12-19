@@ -184,10 +184,12 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
   const planeDropCost = (column: number): number =>
     viaLegal(maps, net, viaProfile, column) ? cost.step(cost.via, occupancy.via(viaProfile, column), history.via(viaProfile, column)) : Infinity;
 
-  const terminalsAt = (endpoints: readonly Endpoint[]): Map<number, Terminal> => {
+  /** The cheapest endpoint at each node of the window. Planes are skipped: a net can have many thousands of endpoints. */
+  const terminalsAt = (endpoints: readonly Target[]): Map<number, Terminal> => {
     const terminals = new Map<number, Terminal>();
     for (const endpoint of endpoints) {
-      const { layerSlot, column, ...terminal } = locate(endpoint, context, net, cost);
+      if (endpoint.kind === 'plane') continue;
+      const { layerSlot, column, terminal } = locate(endpoint, context, net, cost);
       const x = (column % lattice.nx) - left;
       const y = Math.floor(column / lattice.nx) - bottom;
       if (x < 0 || x >= width || y < 0 || y >= height) continue;
@@ -197,17 +199,19 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
     return terminals;
   };
   const sources = terminalsAt(request.sources);
-  const targets = terminalsAt(request.targets.filter((target) => target.kind !== 'plane'));
+  const targets = terminalsAt(request.targets);
   const planes = request.targets
-    .filter((target) => target.kind === 'plane')
-    .map(({ plane: index }) => {
+    .flatMap((target) => (target.kind === 'plane' ? [target.plane] : []))
+    .map((index) => {
       const plane = board.planes[index];
       if (plane?.net !== net) throw new RangeError(`net ${net} has no plane ${index}`);
       return { index, slot: lattice.layers.indexOf(plane.layer), box: nodesTouching(bbox(plane.shape), rules.viaDiameter(net) / 2) };
     })
     .filter(({ box }) => box.minX < width && box.maxX >= 0 && box.minY < height && box.maxY >= 0);
   if (sources.size === 0 || (targets.size === 0 && planes.length === 0)) return { connection: null, expansions: 0 };
-  const isInPlane = (layerSlot: number, column: number): boolean => planes.some(({ index, slot }) => slot === layerSlot && access.inPlane(index, column));
+  // A board with many layers has many planes, of which a node can only be in those on its own layer.
+  const planesBySlot = lattice.layers.map((_, slot) => planes.flatMap(({ index, slot: own }) => (own === slot ? [index] : [])));
+  const isInPlane = (layerSlot: number, column: number): boolean => planesBySlot[layerSlot]?.some((index) => access.inPlane(index, column)) ?? false;
   const estimate = estimator(
     [
       ...[...targets.keys()].map((node) => {
@@ -242,7 +246,7 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
 
   for (const [node, source] of sources) {
     const { layerSlot, column } = stepAt(node);
-    const target = isInPlane(layerSlot, column) ? IN_PLANE : targets.get(node);
+    const target = isInPlane(layerSlot, column) ? AT_NODE : targets.get(node);
     if (target !== undefined) reachGoal({ cost: source.cost + target.cost, node, isMeeting: true, endEntry: target.entry, planeDrop: false });
     reach(node, xOf(node), yOf(node), layerSlot, source.cost + wireCost(ORTHOGONAL, layerSlot, column), FROM_SOURCE);
   }
@@ -306,17 +310,17 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
   return { connection: { net, steps: steps.reverse(), startEntry: sources.get(node)?.entry ?? null, endEntry, planeDrop }, expansions };
 }
 
-/** A place in a plane, as an endpoint. */
-const IN_PLANE: Terminal = { cost: 0, entry: null };
+/** An endpoint without an entry segment: a node, or a place in a plane. */
+const AT_NODE: Terminal = { cost: 0, entry: null };
 
 /** The node of an endpoint and the cost of its entry segment. */
-function locate(endpoint: Endpoint, { lattice, access, occupancy }: RouterContext, net: NetId, cost: CostModel): PathStep & Terminal {
+function locate(endpoint: Endpoint, { lattice, access, occupancy }: RouterContext, net: NetId, cost: CostModel): PathStep & { terminal: Terminal } {
   if (endpoint.kind === 'node') {
     const { layerSlot, column } = endpoint;
     if (lattice.layers[layerSlot] === undefined || !(column >= 0 && column < lattice.nx * lattice.ny)) {
       throw new RangeError(`the lattice has no column ${column} in layer slot ${layerSlot}`);
     }
-    return { layerSlot, column, cost: 0, entry: null };
+    return { layerSlot, column, terminal: AT_NODE };
   }
   const { entry } = endpoint;
   const segment = entryAt(access.entries, entry);
@@ -324,8 +328,7 @@ function locate(endpoint: Endpoint, { lattice, access, occupancy }: RouterContex
   return {
     layerSlot: lattice.layers.indexOf(segment.layer),
     column: segment.column,
-    cost: cost.step(entryBase(segment, lattice), occupancy.entry(entry), occupancy.history.entry(entry)),
-    entry,
+    terminal: { cost: cost.step(entryBase(segment, lattice), occupancy.entry(entry), occupancy.history.entry(entry)), entry },
   };
 }
 
