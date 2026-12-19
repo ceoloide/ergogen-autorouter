@@ -1,0 +1,32 @@
+(pcb multi-hop.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer In1 (type signal))
+    (layer In2 (type signal))
+    (layer B (type signal))
+    (boundary (path pcb 0  0 0  30000 0  30000 -10000  0 -10000  0 0))
+    (via BlindTop Buried BlindBottom)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front p 3000 -5000)
+      (pin Back q 27000 -5000)
+    )
+    (padstack Front (shape (circle F 1000)) (attach off))
+    (padstack Back (shape (circle B 1000)) (attach off))
+    (padstack BlindTop (shape (circle F 500)) (shape (circle In1 500)) (attach off))
+    (padstack Buried (shape (circle In1 500)) (shape (circle In2 500)) (attach off))
+    (padstack BlindBottom (shape (circle In2 500)) (shape (circle B 500)) (attach off))
+  )
+  (network
+    (net A (pins J1-p J1-q))
+    (class Hops A (circuit (use_via BlindTop Buried BlindBottom)) (rule (width 200) (clearance 200)))
+  )
+  (wiring)
+)

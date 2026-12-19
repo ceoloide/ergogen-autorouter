@@ -35,19 +35,34 @@ interface Chain {
   path: Vertex[];
 }
 
+/** The router vias of a net at one point that have one padstack. */
+interface ViaStack {
+  readonly vias: readonly Via[];
+  /** Those of the padstack. */
+  readonly layers: readonly LayerId[];
+  /** The vertices at the point on those layers. */
+  readonly vertices: readonly Vertex[];
+  /** The planes of the net on those layers that the vias touch without having their centre in them. */
+  readonly touched: ReadonlySet<Plane>;
+}
+
 /** The router copper of one net, and what it can end in. */
 interface NetGraph {
   readonly vertices: ReadonlySet<Vertex>;
   /** The pieces of every wire from its start to its end. */
   readonly wires: readonly { readonly index: number; readonly wire: Wire; readonly pieces: readonly Piece[] }[];
-  /** The router vias, by `pointKey`, and the planes of the net that they touch without having their centre in them. */
-  readonly viasAt: Map<string, { readonly vias: readonly Via[]; readonly vertices: readonly Vertex[]; readonly touched: ReadonlySet<Plane> }>;
+  /** The router vias that are left, by `pointKey`. Vias whose spans do not overlap can be at one point. */
+  readonly viasAt: Map<string, ViaStack[]>;
   readonly inPad: (vertex: Vertex) => boolean;
   /** Whether the vertex is inside a pad, input wiring or a plane of the net. */
   readonly anchored: (vertex: Vertex) => boolean;
 }
 
 const pointKey = ({ x, y }: Point): string => `${x} ${y}`;
+
+/** The vias that are left at the vertex and have copper on its layer. */
+const viasOn = (viasAt: NetGraph['viasAt'], { layer, at }: Vertex): ViaStack[] =>
+  (viasAt.get(pointKey(at)) ?? []).filter(({ layers }) => layers.includes(layer));
 
 /**
  * Removes the copper of `routed` that leads nowhere and merges segments that continue each other in a straight
@@ -64,7 +79,7 @@ export function cleanupWiring(board: Board, routed: Wiring): Wiring {
     const graph = buildGraph(board, net, routed);
     prune(graph);
     chains.push(...mergeWires(graph, net === null ? 0 : classWidth(board, net)));
-    for (const { vias: kept } of graph.viasAt.values()) for (const via of kept) vias.add(via);
+    for (const stacks of graph.viasAt.values()) for (const { vias: kept } of stacks) for (const via of kept) vias.add(via);
   }
   return {
     wires: chains.sort((a, b) => a.index - b.index).map(({ wire, path }) => ({ ...wire, points: path.map(({ at }) => at) })),
@@ -85,14 +100,14 @@ function buildGraph(board: Board, net: NetId | null, routed: Wiring): NetGraph {
   const inputVias = board.wiring.vias.filter(ofNet);
   const padCopper = pads.flatMap(({ copper }) => copper);
   const inputCopper = inputWires.flatMap((wire) => segmentsOf(wire).map(({ layer, a, b }) => ({ layer, shape: capsule(a, b, wire.width / 2) })));
-  const inputDiscs = inputVias.map(({ at, via }) => circle(at, (board.vias[via]?.diameter ?? 0) / 2));
+  const inputDiscs = inputVias.map(({ at, via }) => ({ layers: board.vias[via]?.layers ?? [], shape: circle(at, (board.vias[via]?.diameter ?? 0) / 2) }));
   const inside = (copper: readonly { readonly layer: LayerId; readonly shape: Shape }[], { layer, at }: Vertex): boolean =>
     copper.some((piece) => piece.layer === layer && contains(piece.shape, at));
   const inPad = (vertex: Vertex): boolean => inside(padCopper, vertex);
   const anchored = (vertex: Vertex): boolean =>
     inPad(vertex) ||
     inside(inputCopper, vertex) ||
-    inputDiscs.some((disc) => contains(disc, vertex.at)) ||
+    inputDiscs.some(({ layers, shape }) => layers.includes(vertex.layer) && contains(shape, vertex.at)) ||
     (net !== null && planeContains(board, net, vertex.layer, vertex.at));
 
   const vertices = new Map<string, Vertex>();
@@ -104,19 +119,23 @@ function buildGraph(board: Board, net: NetId | null, routed: Wiring): NetGraph {
   };
 
   const planes = board.planes.filter(ofNet);
-  const viasAt = new Map<string, { vias: Via[]; vertices: Vertex[]; touched: Set<Plane> }>();
+  const viasAt = new Map<string, ViaStack[]>();
   for (const via of routed.vias.filter(ofNet)) {
-    const { vias, touched } = viasAt.get(pointKey(via.at)) ?? { vias: [], touched: new Set<Plane>() };
+    const stacks = viasAt.get(pointKey(via.at)) ?? [];
+    const stack = stacks.find(({ vias }) => vias[0]?.via === via.via);
+    const layers = board.vias[via.via]?.layers ?? [];
+    const touched = new Set(stack?.touched);
     const disc = circle(via.at, (board.vias[via.via]?.diameter ?? 0) / 2);
-    for (const plane of planes) if (intersects(plane.shape, disc) && !contains(plane.shape, via.at)) touched.add(plane);
-    viasAt.set(pointKey(via.at), { vias: [...vias, via], vertices: board.layers.map(({ id }) => vertexAt(id, via.at)), touched });
+    for (const plane of planes) if (layers.includes(plane.layer) && intersects(plane.shape, disc) && !contains(plane.shape, via.at)) touched.add(plane);
+    const grown: ViaStack = { vias: [...(stack?.vias ?? []), via], layers, vertices: layers.map((layer) => vertexAt(layer, via.at)), touched };
+    viasAt.set(pointKey(via.at), stack === undefined ? [...stacks, grown] : stacks.map((other) => (other === stack ? grown : other)));
   }
 
   const wires = routed.wires.flatMap((wire, index) => (ofNet(wire) ? [{ index, wire, segments: segmentsOf(wire) }] : []));
-  const onEveryLayer = (at: Point): Line[] => board.layers.map(({ id }) => ({ layer: id, a: at, b: at }));
+  const onLayersOf = ({ at, via }: Via): Line[] => (board.vias[via]?.layers ?? []).map((layer) => ({ layer, a: at, b: at }));
   const meetings = meetingPoints([
     ...wires.flatMap(({ segments }) => segments),
-    ...[...routed.vias.filter(ofNet), ...inputVias].flatMap(({ at }) => onEveryLayer(at)),
+    ...[...routed.vias.filter(ofNet), ...inputVias].flatMap(onLayersOf),
     ...inputWires.flatMap(segmentsOf),
     ...pads.flatMap(({ center, copper }) => copper.map(({ layer }) => ({ layer, a: center, b: center }))),
   ]);
@@ -171,18 +190,22 @@ function crossing({ a, b }: Line, other: Line): Point[] {
 
 /**
  * Removes every piece that ends in a vertex with nothing else, and every via that joins nothing, until none is left.
- * A via joins what is at its centre on each layer, and each plane that only its disc touches, also if that is on a
- * layer where there is something at the centre.
+ * A via joins what is at its centre on each of its layers, another via there among it, and each plane that only its
+ * disc touches, also if that is on a layer where there is something at the centre.
  */
 function prune({ vertices, viasAt, anchored }: NetGraph): void {
   const queue = [...vertices];
   // The loop also visits what is added to the queue meanwhile.
   for (const vertex of queue) {
-    const via = viasAt.get(pointKey(vertex.at));
-    if (via !== undefined) {
-      if (via.vertices.filter((end) => end.pieces.size > 0 || anchored(end)).length + via.touched.size >= 2) continue;
-      viasAt.delete(pointKey(vertex.at));
-      queue.push(...via.vertices);
+    const stacks = viasOn(viasAt, vertex);
+    if (stacks.length > 0) {
+      const key = pointKey(vertex.at);
+      for (const stack of stacks) {
+        const isJoined = (end: Vertex): boolean => end.pieces.size > 0 || anchored(end) || viasOn(viasAt, end).some((other) => other !== stack);
+        if (stack.vertices.filter(isJoined).length + stack.touched.size >= 2) continue;
+        viasAt.set(key, (viasAt.get(key) ?? []).filter((other) => other !== stack));
+        queue.push(...stack.vertices);
+      }
     } else {
       // Wires may lie on top of each other, so the pieces to one neighbour count once.
       const neighbours = new Set([...vertex.pieces].map(({ from, to }) => (from === vertex ? to : from)));
@@ -233,7 +256,7 @@ function mergeWires(graph: NetGraph, fullWidth: number): Chain[] {
   /** Joins the two wires that end in the vertex into the first of them, if their segments there are one line. */
   const joinAt = (vertex: Vertex): void => {
     const [first, second] = endingAt.get(vertex) ?? [];
-    if (first === undefined || second === undefined || vertex.pieces.size !== 2 || viasAt.has(pointKey(vertex.at))) return;
+    if (first === undefined || second === undefined || vertex.pieces.size !== 2 || viasOn(viasAt, vertex).length > 0) return;
     const [kept, added] = first.index <= second.index ? [first, second] : [second, first];
     if (kept.wire.width !== added.wire.width || !mayVanish(vertex, kept.wire)) return;
     const atEnd = kept.path.at(-1) === vertex;
@@ -244,7 +267,7 @@ function mergeWires(graph: NetGraph, fullWidth: number): Chain[] {
     const path = [...head.slice(0, -1), ...tail.slice(1)];
     // In a loop, an end may touch nothing but the other wire. Joined, it would be an end in its own wire.
     const isHeld = (end: Vertex): boolean =>
-      viasAt.has(pointKey(end.at)) || anchored(end) || [...end.pieces].some((piece) => !kept.pieces.has(piece) && !added.pieces.has(piece));
+      viasOn(viasAt, end).length > 0 || anchored(end) || [...end.pieces].some((piece) => !kept.pieces.has(piece) && !added.pieces.has(piece));
     if (!endsOf({ ...kept, path }).every(isHeld)) return;
 
     for (const chain of [kept, added]) for (const end of endsOf(chain)) endingAt.get(end)?.delete(chain);

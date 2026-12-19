@@ -1,0 +1,37 @@
+(session "power-plane.dsn"
+  (base_design "power-plane.dsn")
+  (placement
+    (resolution um 10)
+    (component Pads
+      (place J1 0 0 front 0)
+    )
+  )
+  (was_is)
+  (routes
+    (resolution um 10)
+    (parser)
+    (library_out
+      (padstack Via
+        (shape (circle F.Cu 6000 0 0))
+        (shape (circle Inner 6000 0 0))
+        (attach off)
+      )
+    )
+    (network_out
+      (net GND
+        (wire (path F.Cu 2000 15255 -21357 13221 -21357 12204 -22374))
+        (wire (path F.Cu 2000 104751 -21357 106785 -21357 107802 -22374))
+        (wire (path F.Cu 2000 102717 -64071 102717 -66105 103734 -67122))
+        (via Via 12204 -22374)
+        (via Via 107802 -22374)
+        (via Via 103734 -67122)
+      )
+      (net A
+        (wire (path F.Cu 2000 60000 -7000 60000 -73000) (type protect))
+      )
+      (net B
+        (wire (path F.Cu 2000 22374 -55935 43731 -34578))
+      )
+    )
+  )
+)

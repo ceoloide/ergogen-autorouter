@@ -147,7 +147,7 @@ describe('random boards with planes', () => {
         for (const column of columnsOf(context)) {
           const at = pointOf(lattice, column);
           if (access.inPlane(plane, column) !== contains(shape, at)) throw new Error(`plane ${plane} and column ${column}`);
-          if (access.viaInPlane(plane, column) !== intersects(shape, circle(at, radius))) throw new Error(`plane ${plane} and a via at column ${column}`);
+          if (access.viaInPlane(plane, column, context.profiles.viaOf(net)) !== intersects(shape, circle(at, radius))) throw new Error(`plane ${plane} and a via at column ${column}`);
         }
       });
       const routed: RoutedNet[] = [];

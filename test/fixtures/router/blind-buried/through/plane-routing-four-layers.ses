@@ -1,0 +1,45 @@
+(session "four-layers.dsn"
+  (base_design "four-layers.dsn")
+  (placement
+    (resolution um 10)
+    (component Pads
+      (place J1 0 0 front 0)
+    )
+  )
+  (was_is)
+  (routes
+    (resolution um 10)
+    (parser)
+    (library_out
+      (padstack Via
+        (shape (circle F.Cu 6000 0 0))
+        (shape (circle Inner1 6000 0 0))
+        (shape (circle Inner2 6000 0 0))
+        (shape (circle B.Cu 6000 0 0))
+        (attach off)
+      )
+    )
+    (network_out
+      (net GND
+        (wire (path F.Cu 2000 15255 -21357 13221 -21357 12204 -22374))
+        (wire (path F.Cu 2000 135261 -21357 133227 -21357 132210 -22374))
+        (via Via 12204 -22374)
+        (via Via 132210 -22374)
+      )
+      (net VCC
+        (wire (path F.Cu 2000 135261 -66105 131193 -66105))
+        (wire (path Inner2 2000 131193 -66105 79326 -66105))
+        (via Via 131193 -66105)
+      )
+      (net A
+        (wire (path F.Cu 2000 24408 -40680 44748 -40680))
+        (wire (path Inner1 2000 44748 -40680 104751 -40680))
+        (wire (path Inner2 2000 104751 -40680 115938 -40680))
+        (wire (path F.Cu 2000 115938 -40680 135261 -40680))
+        (via Via 44748 -40680)
+        (via Via 104751 -40680)
+        (via Via 115938 -40680)
+      )
+    )
+  )
+)

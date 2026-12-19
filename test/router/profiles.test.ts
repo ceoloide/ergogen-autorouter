@@ -32,13 +32,15 @@ describe('buildProfiles', () => {
       { id: 0, width: 2000, clearance: 2000 },
       { id: 1, width: 3000, clearance: 2500 },
     ]);
+    const span = { layers: [0, 1], fromLayer: 0, toLayer: 1 };
     expect(profiles.via).toEqual([
-      { id: 0, diameter: 6000, clearance: 2000, via: 0 },
-      { id: 1, diameter: 8000, clearance: 2000, via: 2 },
-      { id: 2, diameter: 6000, clearance: 2500, via: 0 },
+      { id: 0, diameter: 6000, clearance: 2000, via: 0, ...span },
+      { id: 1, diameter: 8000, clearance: 2000, via: 2, ...span },
+      { id: 2, diameter: 6000, clearance: 2500, via: 0, ...span },
     ]);
     expect([0, 1, 2, 3].map(profiles.wireOf)).toEqual([0, 0, 0, 1]);
     expect([0, 1, 2, 3].map(profiles.viaOf)).toEqual([0, 0, 1, 2]);
+    expect([0, 1, 2, 3].map(profiles.viasOf)).toEqual([[0], [0], [1], [2]]);
     expect(profiles.finest).toBe(4000);
   });
 
@@ -48,11 +50,19 @@ describe('buildProfiles', () => {
     expect(profiles.via.map(({ diameter, via }) => [diameter, via])).toEqual([[6000, 0], [6000, 1]]);
   });
 
+  it('gives a net a via profile for each via of its class, in the order of the class, the first being the primary one', () => {
+    const profiles = profilesOf(board(`(class One A B (circuit (use_via Large V)) (rule (width 200) (clearance 200))) (class Two C D ${rule('V', 200, 200)})`));
+    expect(profiles.via.map(({ id, via }) => [id, via])).toEqual([[0, 2], [1, 0]]);
+    expect([0, 1, 2, 3].map(profiles.viasOf)).toEqual([[0, 1], [0, 1], [1], [1]]);
+    expect([0, 1, 2, 3].map(profiles.viaOf)).toEqual([0, 0, 1, 1]);
+  });
+
   it('ignores a class without a net of two pads, also for the finest class', () => {
     const profiles = profilesOf(board(`(class One A B C D ${rule('V', 200, 200)}) (class Fine Single ${rule('V', 100, 100)})`));
     expect(profiles.wire).toEqual([{ id: 0, width: 2000, clearance: 2000 }]);
     expect(profiles.wireOf(4)).toBe(-1);
     expect(profiles.viaOf(4)).toBe(-1);
+    expect(profiles.viasOf(4)).toEqual([]);
     expect(profiles.finest).toBe(4000);
   });
 

@@ -1,7 +1,7 @@
 import { canNeckTo } from './access.js';
 import type { RouterContext } from './context.js';
 import { type Lattice, pointOf } from './lattice.js';
-import { type PathStep, type RoutedConnection, viaColumnsOf } from './routed.js';
+import { type PathStep, type RoutedConnection, type RoutedVia, viasOf } from './routed.js';
 import { type CostModel, VIA_COST } from './search.js';
 
 // Negotiated congestion after McMurchie and Ebeling (PathFinder, 1995): a net may use the place of another at a
@@ -40,21 +40,20 @@ interface Crowded {
   /** Indices into `Access.entries`. */
   readonly entries: readonly number[];
   readonly nodes: readonly PathStep[];
-  /** The columns of vias. */
-  readonly vias: readonly number[];
+  readonly vias: readonly RoutedVia[];
 }
 
 /** The net of the connection must be counted by the occupancy. */
 function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: RoutedConnection): Crowded {
   const { net, steps, startEntry, endEntry } = connection;
-  const [wireProfile, viaProfile] = [profiles.wireOf(net), profiles.viaOf(net)];
+  const wireProfile = profiles.wireOf(net);
   const entries = [startEntry, endEntry].filter((entry) => entry !== null).filter((entry) => occupancy.entry(entry) > 0);
   // The net itself is one of those that are counted at its own nodes and vias. A wire passes a node only if there is
   // another one next to it on the layer. Otherwise only the end of an entry segment or a via is there, and both have
   // counts of their own.
   const hasWire = ({ layerSlot }: PathStep, index: number): boolean => [steps[index - 1], steps[index + 1]].some((next) => next?.layerSlot === layerSlot);
   const nodes = steps.filter((step, index) => hasWire(step, index) && occupancy.wire(wireProfile, step.layerSlot, step.column) > 1);
-  const vias = viaColumnsOf(connection).filter((column) => occupancy.via(viaProfile, column) > 1);
+  const vias = viasOf(profiles, connection).filter(({ column, viaProfile }) => occupancy.via(viaProfile, column) > 1);
   return { entries, nodes, vias };
 }
 
@@ -76,7 +75,7 @@ export function crowdedPadsOf(context: RouterContext, connection: RoutedConnecti
   const places = [
     ...entries.flatMap((entry) => access.entries[entry]?.end ?? []),
     ...nodes.map(({ column }) => pointOf(lattice, column)),
-    ...vias.map((column) => pointOf(lattice, column)),
+    ...vias.map(({ column }) => pointOf(lattice, column)),
   ];
   return (board.nets[connection.net]?.pads ?? []).filter((index) => {
     const pad = board.pads[index];
@@ -97,7 +96,10 @@ export function recordConflict(context: RouterContext, connection: RoutedConnect
     const columns = nodes.filter((node) => node.layerSlot === layerSlot).map(({ column }) => column);
     for (const column of columnsAround(lattice, columns)) history.addWire(profiles.wireOf(connection.net), layerSlot, column, HISTORY_PER_CONFLICT);
   }
-  for (const column of columnsAround(lattice, vias)) history.addVia(profiles.viaOf(connection.net), column, HISTORY_PER_CONFLICT);
+  for (const viaProfile of new Set(vias.map(({ viaProfile }) => viaProfile))) {
+    const columns = vias.filter((via) => via.viaProfile === viaProfile).map(({ column }) => column);
+    for (const column of columnsAround(lattice, columns)) history.addVia(viaProfile, column, HISTORY_PER_CONFLICT);
+  }
 }
 
 /** The columns at most a track of the finest class away from one of `columns`, along both axes. */
