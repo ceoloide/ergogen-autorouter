@@ -1554,6 +1554,24 @@ python3 "$ERGOGEN_BENCH_DIR/tools/kicad10-drc-gate/drc_gate.py" --board "$ERGOGE
 
 **Goal.** Placeholder for Phase 2. It must not start before the M6 Phase 1 gate is closed (AGENTS.md scope rule 2). At entry, run a `dispatch` plan pass against the public KiCad 10 file format specification and replace this issue with PR-sized issues.
 
+**Status: done (M7 closed).** The re-plan replaced this issue with T26a–T26k, and all of them have landed:
+
+| ID | Slug | Pull request |
+|---|---|---|
+| T26a | kicad-reader | #89 |
+| T26b | dsn-writer | #90 |
+| T26c | rule-overrides | #91 |
+| T26d | kicad-export | #93 |
+| T26e | kicad-dru | #92 |
+| T26f | layer-directions | #95 |
+| T26g | kicad-import | #94 |
+| T26h | kicad-cli-api | #97 |
+| T26i | kicad10-roundtrip-gate | ceoloide/ergogen-bench#7 |
+| T26j | kicad-zones | #96 |
+| T26k | m7-exit-gate | the pull request that closes #88 |
+
+Exit evidence (T26k): both Corney Island boards, as committed and as saved by KiCad 10, go through our export, route and import and pass the KiCad 10.0.9 DRC gate in `--routed-pcb` mode with 0 unconnected items, 0 new violations and 0 of 224 / 228 pre-existing tracks changed; `bench kicad-export` passes 9 of 9 boards in both variants; Phase 1 is unchanged (`bench route --set parity` 996 of 996, both Corney boards through the `--ses` gate). The public surface is in ARCHITECTURE §3.6 and in the README. M8 (T27) may start.
+
 **Files owned:** none
 
 **Exported contracts**

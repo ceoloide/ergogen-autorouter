@@ -1,6 +1,6 @@
 # ergogen-autorouter
 
-A PCB autorouter for [Ergogen UI](https://github.com/ceoloide/ergogen-gui), written in TypeScript. It reads a Specctra DSN file from KiCad and returns a Specctra SES file. It checks the routing for clearance violations and reports any missing connections.
+A PCB autorouter for [Ergogen UI](https://github.com/ceoloide/ergogen-gui), written in TypeScript. It reads a Specctra DSN file from KiCad and returns a Specctra SES file. It checks the routing for clearance violations and reports any missing connections. It also reads a KiCad 10 `.kicad_pcb` and its `.kicad_dru` design rules directly, and writes the routed tracks back into the board file.
 
 - Pure TypeScript with no runtime dependencies, no native code and no WebAssembly. The library runs in a browser Web Worker as well as in Node.
 - Wires and vias that are already in the DSN, in `(wiring …)`, stay as they are and count as connections. Ergogen's reversible keyboard footprints rely on this.
@@ -17,7 +17,7 @@ pnpm test
 pnpm build
 ```
 
-`pnpm build` writes the ES modules and their type declarations to `dist/`. The package has two entry points: `.` for the library and `./worker` for the Web Worker.
+`pnpm build` writes the ES modules and their type declarations to `dist/`. The package has three entry points: `.` for the library, `./worker` for the Web Worker and `./kicad` for KiCad boards and design rules.
 
 ## API
 
@@ -41,7 +41,7 @@ console.log(result.report.unrouted, result.stats.passes);
 | `BusyError` | From a worker client that is already routing another board. |
 | `VERSION` | The version of the library. |
 
-The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `RouteProgress`, `VerifyReport`, `Violation`, `NetConnectivity`, `Diagnostic`, `DsnDocument`, `AutorouterClient`, `SerializableOptions`, `Request` and `Response` are exported too. `test/api-surface.test.ts` holds this surface fixed.
+The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `NetClassRule`, `RouteProgress`, `VerifyReport`, `Violation`, `NetConnectivity`, `Diagnostic`, `DsnDocument`, `AutorouterClient`, `SerializableOptions`, `Request` and `Response` are exported too. `test/api-surface.test.ts` holds this surface fixed.
 
 ### Options
 
@@ -52,6 +52,11 @@ The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `RouteProgress`,
 | `edgeClearance` | The clearance of the net's class | From copper to the board outline and to cutouts. |
 | `holeClearance` | The clearance of the net's class | From copper to unplated holes. |
 | `minNeckWidth` | 100 µm, or the wire width of the net's class if that is less | The narrowest wire that may leave a pad. |
+| `allNetClasses` | None: the DSN's rules | A `NetClassRule` for every class, and for copper without a net. |
+| `netClasses` | None: the DSN's rules | A `NetClassRule` per class, by the DSN's class name. It wins over `allNetClasses` field by field. An unknown class name is a `rule-class-unknown` warning. |
+| `minimums` | None | Floors `{ width?, clearance?, viaDiameter?, viaDrill? }` under the rules of every class, from the DSN or from the two options above. `width` also floors `minNeckWidth`. Each raised value is a `rule-raised-to-minimum` warning. |
+
+A `NetClassRule` is `{ width?, clearance?, via? }`, where `via` is `{ diameter, drill }` of a through via. A class's width and clearance are `max(minimums, netClasses[name] ?? allNetClasses ?? the DSN's)`; the board's defaults, which rule copper without a net, take `allNetClasses` and `minimums` the same way. The clearance between two SMD pads never changes. A via that the rules need is named `Via[0-<n-1>]_<diameter>:<drill>_um`, and the DSN's own via padstacks keep their place, so its wiring stays valid. The drill of a DSN via is only known if its padstack has a name of that form; otherwise `minimums.viaDiameter` and `minimums.viaDrill` leave the class's via as it is, with a `rule-via-drill-unknown` warning, unless `netClasses` or `allNetClasses` give the class a `via`. A length that is not finite and above 0, or a drill not smaller than its via, is a `RangeError`. With none of the three options set, every result is the same as without them.
 
 `autoroute` also takes:
 
@@ -62,6 +67,7 @@ The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `RouteProgress`,
 | `effortLimit` | `400e6` | How many lattice nodes all searches together may expand. Stops with `stoppedBy: 'effort'`. |
 | `timeLimitMs` | No limit | Wall time. Stops with `stoppedBy: 'time'`, and the result then depends on the speed of the machine. |
 | `maxLatticeNodes` | `24e6` | A larger board gets a coarser routing lattice. Below the number of routable layers, `autoroute` rejects with a `RangeError`. |
+| `layerDirections` | None | The axis, `horizontal` or `vertical`, along which wires should run on a layer, by layer name, such as `{ 'F.Cu': 'horizontal', 'B.Cu': 'vertical' }`. It only makes a step across the axis cost more; what is legal does not change, and the check ignores it. Another value is a `RangeError`; a name that is not a routable layer is a `layer-unknown` warning. |
 | `signal` | None | An `AbortSignal`. Aborting rejects with a `DOMException` named `AbortError`. |
 | `onProgress` | None | Called with a `RouteProgress`: the phase (`prepare`, `route` or `finalize`), the pass, the nets in all and routed, the conflicts left and the nodes expanded. |
 
@@ -117,28 +123,146 @@ type Response =
   | { v: 1; type: 'error'; id: string; error: { name: string; message: string; diagnostics?: Diagnostic[] } };
 ```
 
+## KiCad 10 boards
+
+The `./kicad` entry turns a `.kicad_pcb` into a DSN for `autoroute`, writes the routed tracks back into the board file, and lowers a `.kicad_dru` to `RuleOptions`. Like the rest of the library, it runs in a browser as well as in Node.
+
+```ts
+import { autoroute } from '@ceoloide/ergogen-autorouter';
+import { KICAD_DEFAULT_RULES, applySesToKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '@ceoloide/ergogen-autorouter/kicad';
+
+const dru = kicadDruToRuleOptions(druText); // optional: the board's custom rules
+const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, dru.options, { holeClearance: 280 }); // your own rules last
+const dsn = kicadPcbToDsn(pcbText);
+const result = await autoroute(dsn, { ...rules, layerDirections: { 'F.Cu': 'horizontal', 'B.Cu': 'vertical' } });
+const routedPcbText = applySesToKicadPcb(pcbText, result.ses, rules);
+```
+
+| Export | What it does |
+| --- | --- |
+| `kicadPcbToDsn(pcbText)` | Converts a `.kicad_pcb` to DSN text. Throws `KicadPcbError` if the board cannot be exported. |
+| `convertKicadPcb(pcbText)` | The same without throwing: `{ dsn?, diagnostics }`, where `dsn` is missing if and only if there is an error diagnostic. Warnings are only here. |
+| `applySesToKicadPcb(pcbText, sesText, options?)` | Adds the wires and vias that the router added in the SES to the `.kicad_pcb` text it was routed from, and returns the new text. Pass it the rules that `autoroute` had. |
+| `kicadDruToRuleOptions(druText)` | Lowers a `.kicad_dru` to `{ options?, outcomes, diagnostics }`. `options` is missing if and only if the file has a syntax error (`dru-syntax`). |
+| `mergeRuleOptions(...layers)` | Puts layers of `RuleOptions` one over the other. A later layer wins leaf by leaf: scalars and a `via` pair are replaced; `allNetClasses`, `minimums` and each class of `netClasses` merge field by field. `undefined` layers are skipped. |
+| `KICAD_DEFAULT_RULES` | `{ edgeClearance: 500, holeClearance: 250 }`, KiCad 10's own board rules for a board without a project. |
+| `KicadPcbError` | Thrown for a `.kicad_pcb` that cannot be read or exported, or an SES that is not for it. Carries `diagnostics`. |
+
+The type `DruOutcome` is exported too. `test/api-surface.test.ts` holds this surface fixed.
+
+### Rule layers
+
+A DSN cannot carry KiCad's board-level clearances or its custom rules, so they travel as `RuleOptions`. Build one object with `mergeRuleOptions`, starting from `KICAD_DEFAULT_RULES`, and give that same object to `autoroute`, `verifySes` and `applySesToKicadPcb`:
+
+1. `KICAD_DEFAULT_RULES`: copper 500 µm from the board edge and 250 µm from unplated holes, as KiCad 10 checks a board without a project. It is KiCad's default, not a fab's limit.
+2. The `options` of `kicadDruToRuleOptions` for the board's `.kicad_dru`, if it has one.
+3. Your own rules, such as a fab's limits.
+
+The exported DSN has one net class, `kicad_default`, with KiCad's defaults for a board without a project: 200 µm wires, 200 µm clearance, 50 µm between SMD pads and a 0.6 / 0.3 mm via. The `.kicad_pro` is not read; `allNetClasses`, `netClasses` and `minimums` change these rules.
+
+The library ships no fab presets. As an example, limits in the style of a JLCPCB two-layer board, with 250 µm wires (check the fab's current capabilities before you rely on them):
+
+```ts
+const jlcpcb2Layer: RuleOptions = {
+  edgeClearance: 300,
+  holeClearance: 254,
+  allNetClasses: { width: 250, clearance: 200, via: { diameter: 600, drill: 300 } },
+  minimums: { width: 127, clearance: 127, viaDiameter: 450, viaDrill: 300 },
+};
+const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, dru.options, jlcpcb2Layer);
+```
+
+### Versions
+
+| `(version …)` of the `.kicad_pcb` | Result |
+| --- | --- |
+| Older than `20240108` (KiCad 8) | Error `kicad-version-unsupported`. |
+| `20240108` up to, not including, `20260206` | Read, with one `kicad-legacy-version` warning. |
+| `20260206` (KiCad 10) | Read. |
+| Newer than `20260206` | Read, with one `kicad-version-untested` warning. |
+
+The only version that is verified to read the routed board is KiCad 10.0.9. Both ways a file can refer to a net are read: by code, through the net table that files before KiCad 10 have, and by name. `applySesToKicadPcb` writes the file's own way and only nets that the file has. Nothing is converted from one version to another.
+
+### Export
+
+- Pads: circles, ovals, rectangles, rounded and chamfered rectangles, and custom pads of polygons, which keep their exact shape, also when it is concave. Pads with no copper, such as paste-only pads, are left out.
+- The board outline is made of the Edge.Cuts graphics of the board and its footprints. A closed loop that lies in no other is a ring of the boundary; a loop inside a ring is a cutout. Arcs and circles are flattened to within 1 µm. A board with no Edge.Cuts is exported without a boundary and one `kicad-outline-missing` warning; the router then keeps to the area around the board's contents.
+- An unplated pad whose copper lies within its hole is a hole of the drill's size. The DSN export of KiCad 10 enlarges each hole by the board's hole clearance; here `holeClearance` does that, so it is not counted twice. An unplated pad with copper beyond its hole is a pin without a net.
+- Tracks and vias: a group of tracks and vias that touch each other and touch the pads of exactly one net gets that net, whatever net it is tagged with, as KiCad 10 does when it loads the board. One `kicad-track-net-from-pad` warning gives the number of items that this changed. The `.kicad_pcb` itself is not rewritten.
+- Zones: a zone with a net is a plane on each of its copper layers. A rule area that forbids tracks is a keep-out, and one that forbids only vias is a via keep-out. Boards of 1 to 4 copper layers are exported, and a layer of type `power` stays one.
+- Whatever cannot be exported is an error, never left out: `kicad-arc-track-unsupported` (arc tracks), `kicad-via-unsupported` (blind, buried and micro vias), `kicad-pad-unsupported` (such as trapezoid pads), `kicad-layers-unsupported` (more than 4 copper layers), `kicad-zone-unsupported`, `kicad-outline-open`, `kicad-outline-unsupported`, `kicad-duplicate-reference` and `kicad-name-unwritable`.
+
+### Import
+
+`applySesToKicadPcb` changes nothing in the board: the result is the input text with one block of `(segment …)` and `(via …)` lists inserted before its last closing parenthesis, without `uuid` or `locked`, in the file's line endings. A via gets the diameter and drill of its padstack. The SES must keep the board's own tracks and vias as they are, or the call throws a `KicadPcbError` with `ses-not-for-board`; an SES that adds nothing returns the text unchanged.
+
+Zones are not filled. After the import, open the board in KiCad and refill the zones (`B`) before you run DRC or make the fab files.
+
+### Design rules
+
+`kicadDruToRuleOptions` reads `(version 1)` and `(rule …)` lists with `layer`, `severity`, `condition` and `constraint`, lengths in mm, mil, in or um. Rules apply to every net class. A condition only decides whether a constraint may concern a track or a via: it understands `A.Type`, `B.Type`, `A.Pad_Type` and `B.Pad_Type` with `==` and `!=`, `&&`, `||`, `!` and parentheses, and takes any other term, and a `(layer …)` clause, to apply. A constraint lowers through one table, the largest `min` winning per option:
+
+| Constraint | Option |
+| --- | --- |
+| `clearance` | `minimums.clearance` |
+| `track_width` | `minimums.width` |
+| `via_diameter` | `minimums.viaDiameter` |
+| `hole_size` of vias | `minimums.viaDrill` |
+| `edge_clearance` | `edgeClearance` |
+| `hole_clearance` of unplated holes | `holeClearance` |
+
+Every constraint gets one `DruOutcome` `{ rule, constraint, outcome, approximated }`. `approximated` is true when whether it concerns a track or via rests on a term that is not understood or on a `(layer …)` clause.
+
+| `outcome` | Meaning |
+| --- | --- |
+| `applied` | Lowered. The router and the check hold at least its bound wherever it concerns a track or via. |
+| `partial` | Lowered, but it may also concern something they do not check, such as a `hole_clearance` to plated holes or a `max` bound. One `dru-not-enforced` warning. |
+| `not-enforced` | It may concern a track or via, but nothing is lowered: `hole_clearance` of plated holes only, `annular_width`, `hole_to_hole`, every type outside the table and a `max` without a `min`. One `dru-not-enforced` warning. |
+| `input-only` | It cannot concern a track or via, such as a rule on pads only. |
+| `ignored` | It has neither `min` nor `max`, or its type is about silkscreen, courtyard, text, solder mask or paste, or zone connections. |
+
+KiCad DRC with the same `.kicad_dru` checks what is not enforced.
+
+### Limits
+
+- Clearance from copper to the hole of a pad that has copper, plated or unplated, is not checked: a DSN has no drill size for such a pad. On Ergogen boards the pad's own copper keeps tracks farther away than the hole clearance; KiCad DRC checks it. A `.kicad_dru` rule on those holes is `not-enforced` or `partial`, with a warning.
+- No arc tracks, no blind, buried or micro vias, at most 4 copper layers.
+
 ## CLI
 
 `pnpm build` also builds a Node command, `ergogen-autorouter` (`node dist/cli/main.js`). It needs Node 22 or later.
 
 ```sh
 ergogen-autorouter route board.dsn -o board.ses [--seed <n>] [--max-passes <n>] [--effort-limit <n>] [--time-limit-ms <n>]
-                         [--edge-clearance <µm>] [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
-ergogen-autorouter verify board.dsn [board.ses] [--edge-clearance <µm>] [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
+                         [--layer-direction <layer>=horizontal|vertical ...] [<rule flags>] [--json]
+ergogen-autorouter verify board.dsn [board.ses] [<rule flags>] [--json]
+ergogen-autorouter kicad export board.kicad_pcb -o board.dsn
+ergogen-autorouter kicad route board.kicad_pcb -o routed.kicad_pcb [--dru board.kicad_dru] [<flags of route>]
+ergogen-autorouter kicad apply board.kicad_pcb board.ses -o routed.kicad_pcb [--dru board.kicad_dru] [<rule flags>]
+ergogen-autorouter kicad dru board.kicad_dru [--json]
 ```
 
-`route` writes the SES even if connections are missing. `verify` checks a DSN, or an SES together with its DSN. `--json` prints the result, or the report, as JSON. The exit code is 0 for a complete and clean result, 1 for a partial or unclean one, and 2 for a usage or input error.
+The rule flags are `--rules <file.json>`, a `RuleOptions` object as JSON with lengths in µm, and `--edge-clearance <µm>`, `--hole-clearance <µm>` and `--min-neck-width <µm>`, which win over the file. `--layer-direction` sets `layerDirections`, once per layer.
+
+- `route` writes the SES even if connections are missing. `verify` checks a DSN, or an SES together with its DSN.
+- `kicad export` writes the DSN of a `.kicad_pcb`. `kicad route` exports, routes and writes the board with the router's tracks, even if connections are missing; it prints and exits like `route`. `kicad apply` writes the tracks of an SES into the board it was routed from. Their rules are, each layer over the one before: `KICAD_DEFAULT_RULES`, the `--dru` file, the `--rules` file and the other rule flags.
+- `kicad dru` prints the outcome of each constraint and the options that a `.kicad_dru` lowers to.
+- Diagnostics go to stderr. `--json` prints the result, the report or the lowering as JSON. The exit code is 0 for a complete and clean result, 1 for a partial or unclean one, and 2 for a usage or input error, such as a board that cannot be exported.
 
 `ergogen-autorouter bench …` (`pnpm bench …`) runs the router over the PCBench and ergogen-bench corpora, which are not part of this repository. Run the command without arguments for its usage. For example:
 
 ```sh
 pnpm bench route --set parity --pcbench-dir "$PCBENCH_DIR"
 pnpm bench route --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --board corney-island-wired --edge-clearance 500 --hole-clearance 280 --repeat 2 --via-worker
+pnpm bench kicad-export --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --ergogen-set all --variant both
+pnpm bench kicad-roundtrip --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --ergogen-set required --variant both --dru --repeat 2
 ```
+
+`bench kicad-export` compares the board of our DSN of each ergogen-bench `.kicad_pcb` with the board of the `unrouted.dsn` that KiCad exported. `bench kicad-roundtrip` exports, routes and imports each board, then exports the routed board again and checks it, and writes it to `<out>/kicad-roundtrip/<board>.<variant>.routed.kicad_pcb` for KiCad's own DRC. `--variant` picks the board as committed (`committed`, the default), as saved by KiCad 10 (`kicad10`) or `both`. The rules of `bench kicad-roundtrip` are `KICAD_DEFAULT_RULES`, then the `rule_profile` of the board's `board.json`, then its `board.kicad_dru` with `--dru`, then `--edge-clearance` and `--hole-clearance`. `--repeat <n>` routes each board `n` times and requires the same bytes each time; `--report-only` prints the results without gating them.
 
 ## Clean room
 
-This is a clean-room implementation under the MIT license. No code of Freerouting, or of any other GPL-licensed router, was read, ported or adapted to write it. Its inputs are the public Specctra DSN and SES formats, published routing and computational geometry literature (maze routing, A*, PathFinder negotiated congestion), and black-box test boards and benchmark scores. The corpus boards are inputs to the benchmark only and are not copied into this repository. Every runtime dependency must be MIT, Apache-2.0, BSD or ISC; the library has none.
+This is a clean-room implementation under the MIT license. No code of Freerouting, or of any other GPL-licensed router, was read, ported or adapted to write it. Its inputs are the public Specctra DSN and SES formats, the public KiCad 10 board and custom rules formats, published routing and computational geometry literature (maze routing, A*, PathFinder negotiated congestion), black-box test boards and benchmark scores, and KiCad used as a black-box application. No KiCad source was read. The corpus boards are inputs to the benchmark only and are not copied into this repository. Every runtime dependency must be MIT, Apache-2.0, BSD or ISC; the library has none.
 
 `docs/ARCHITECTURE.md` describes the design, and `docs/ROADMAP.md` the milestones.
 
