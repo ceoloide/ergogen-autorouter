@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { type AutorouteResult, type RuleOptions, autoroute, createWorkerClient, verifySes } from '../../../index.js';
+import { type AutorouteOptions, type AutorouteResult, type RuleOptions, autoroute, createWorkerClient, verifySes } from '../../../index.js';
 import { InProcessWorker } from '../../../worker/in-process.js';
 import { openCorpusFile } from '../corpus.js';
 import type { BoardJob } from '../runner.js';
@@ -20,18 +20,22 @@ export interface RouteResult {
 
 /**
  * Routes one DSN, writes the SES, and verifies the file. Arguments: `root`, the corpus directory; `sesPath`;
- * `viaWorker`, whether to route through the worker protocol; and the rules `edgeClearance` and `holeClearance` in µm,
- * if they are not the default. There is no time limit but that of the job, so the SES does not depend on the machine.
+ * `viaWorker`, whether to route through the worker protocol; the rules `edgeClearance` and `holeClearance` in µm, and
+ * the limits `effortLimit`, `maxPasses` and `maxLatticeNodes`, if they are not the default. There is no time limit but
+ * that of the job, so the SES does not depend on the machine.
  */
 export async function run({ dsnPath, args }: BoardJob): Promise<RouteResult> {
   const dsn = openCorpusFile([String(args['root'])], dsnPath);
-  const { edgeClearance, holeClearance } = args;
-  const rules: RuleOptions = {
-    ...(edgeClearance === undefined ? {} : { edgeClearance: Number(edgeClearance) }),
-    ...(holeClearance === undefined ? {} : { holeClearance: Number(holeClearance) }),
-  };
+  const rules: RuleOptions = {};
+  for (const key of ['edgeClearance', 'holeClearance'] as const) {
+    if (args[key] !== undefined) rules[key] = Number(args[key]);
+  }
+  const options: AutorouteOptions = { ...rules };
+  for (const key of ['effortLimit', 'maxPasses', 'maxLatticeNodes'] as const) {
+    if (args[key] !== undefined) options[key] = Number(args[key]);
+  }
   const route = args['viaWorker'] === true ? createWorkerClient(new InProcessWorker()).route : autoroute;
-  const { ses, status, stoppedBy, diagnostics, stats } = await route(dsn, rules);
+  const { ses, status, stoppedBy, diagnostics, stats } = await route(dsn, options);
 
   const sesPath = String(args['sesPath']);
   writeFileSync(sesPath, ses);

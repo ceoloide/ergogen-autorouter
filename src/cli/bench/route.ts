@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UsageError, countFlag, lengthFlag, textFlag } from '../args.js';
 import { type BenchArgs, type BenchCommand, corpusPath } from './command.js';
+import { positiveFlag } from '../commands/route.js';
 import { openCorpusFile } from './corpus.js';
 import type { RouteResult } from './jobs/route.js';
 import { listAt, numberAt, objectAt, stringAt } from './json.js';
@@ -15,7 +16,7 @@ export interface ParityLedger {
   readonly entries: readonly { readonly board: string; readonly reason: string; readonly approvedBy: string }[];
 }
 
-const LEDGER_FILE = fileURLToPath(new URL('../../../bench/parity-ledger.json', import.meta.url));
+const DEFAULT_LEDGER_FILE = fileURLToPath(new URL('../../../bench/parity-ledger.json', import.meta.url));
 
 /** For a board of ergogen-bench, whose catalog has no time budget. */
 const ERGOGEN_TIMEOUT_SECONDS = 600;
@@ -27,10 +28,18 @@ const ERGOGEN_SETS: ReadonlyMap<string, readonly string[]> = new Map([
   ['all', ['required-goal', 'ergogen-corpus']],
 ]);
 
+/** The limits of `--effort-limit`, `--max-passes` and `--max-lattice-nodes`, for the boards that the flags are given for. */
+interface Limits {
+  readonly effortLimit?: number;
+  readonly maxPasses?: number;
+  readonly maxLatticeNodes?: number;
+}
+
 /** A board to route, and the rules for it in µm. */
 interface Selected extends Pick<BoardJob, 'board' | 'dsnPath' | 'timeoutSeconds'> {
   readonly root: string;
   readonly rules: { readonly edgeClearance?: number; readonly holeClearance?: number };
+  readonly limits: Limits;
 }
 
 /** What all runs of one board came to. */
@@ -63,6 +72,11 @@ export const routeCommand: BenchCommand = {
     'ergogen-set': { type: 'string' },
     'edge-clearance': { type: 'string' },
     'hole-clearance': { type: 'string' },
+    'effort-limit': { type: 'string' },
+    'max-passes': { type: 'string' },
+    'max-lattice-nodes': { type: 'string' },
+    'timeout-seconds': { type: 'string' },
+    ledger: { type: 'string' },
     repeat: { type: 'string' },
     'min-clean': { type: 'string' },
     'report-only': { type: 'boolean' },
@@ -74,8 +88,17 @@ export const routeCommand: BenchCommand = {
     const reportOnly = args.flags['report-only'] === true;
     const neededClean = minCleanFlag(args); // Checked even if it is not used.
     const minClean = reportOnly ? 0 : neededClean;
-    const selected = args.set === undefined ? selectErgogen(args) : selectPcbench(args, args.set);
+    const limits = limitsOf(args);
+    const timeoutSeconds = positiveFlag(args.flags, 'timeout-seconds');
+    const selected = (args.set === undefined ? selectErgogen(args) : selectPcbench(args, args.set)).map((board) => ({
+      ...board,
+      limits,
+      ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    }));
     if (selected.length === 0) throw new UsageError('no board is selected, so there is nothing to gate');
+    // Read before any board is routed, so that a bad ledger fails at once.
+    const { entries } = JSON.parse(readFileSync(textFlag(args.flags, 'ledger') ?? DEFAULT_LEDGER_FILE, 'utf8')) as ParityLedger;
+    const ledgered = new Set(reportOnly ? [] : entries.map(({ board }) => board));
 
     const viaWorker = args.flags['via-worker'] === true;
     const runs = repeat + Number(viaWorker);
@@ -87,8 +110,6 @@ export const routeCommand: BenchCommand = {
     const outcomes = await runJobs<RouteResult>(jobs, { jobs: args.jobs });
     const boards = selected.map(({ board }, index) => recordOf(board, outcomes.slice(index * runs, (index + 1) * runs), repeat));
 
-    const { entries } = JSON.parse(readFileSync(LEDGER_FILE, 'utf8')) as ParityLedger;
-    const ledgered = new Set(reportOnly ? [] : entries.map(({ board }) => board));
     const gated = boards.filter(({ board, clean }) => clean || !ledgered.has(board));
     // A quotient is the same float as the decimal of --min-clean if the two are equal.
     const isEnough = gated.length === 0 || gated.filter(({ clean }) => clean).length / gated.length >= minClean;
@@ -124,6 +145,18 @@ function problemsOf({ board, status, unrouted, error, routerIntroduced, internal
   ];
 }
 
+/** The resource limits of the flags, left out where there is no flag, so that the router keeps its default. */
+function limitsOf({ flags }: BenchArgs): Limits {
+  const effortLimit = countFlag(flags, 'effort-limit');
+  const maxPasses = countFlag(flags, 'max-passes');
+  const maxLatticeNodes = positiveFlag(flags, 'max-lattice-nodes');
+  return {
+    ...(effortLimit === undefined ? {} : { effortLimit }),
+    ...(maxPasses === undefined ? {} : { maxPasses }),
+    ...(maxLatticeNodes === undefined ? {} : { maxLatticeNodes }),
+  };
+}
+
 function minCleanFlag({ flags }: BenchArgs): number {
   const text = textFlag(flags, 'min-clean') ?? '1';
   if (!/^(0(\.\d+)?|1(\.0+)?)$/.test(text)) throw new UsageError(`--min-clean must be from 0 to 1, not "${text}"`);
@@ -139,7 +172,7 @@ function selectPcbench(args: BenchArgs, set: SetName): Selected[] {
   if (unknown !== undefined) throw new UsageError(`there is no board "${unknown}" in the set "${set}"`);
   return boards
     .filter(({ id }) => args.boards.length === 0 || args.boards.includes(id))
-    .map(({ id, timeoutSeconds }) => ({ board: id, dsnPath: join(root, id, 'unrouted.dsn'), timeoutSeconds, root, rules }));
+    .map(({ id, timeoutSeconds }) => ({ board: id, dsnPath: join(root, id, 'unrouted.dsn'), timeoutSeconds, root, rules, limits: {} }));
 }
 
 function selectErgogen(args: BenchArgs): Selected[] {
@@ -153,6 +186,7 @@ function selectErgogen(args: BenchArgs): Selected[] {
     timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
     root,
     rules: rulesOf(args, profileOf(readJson(id, 'board.json'))),
+    limits: {},
   }));
 }
 
@@ -190,10 +224,10 @@ function rulesOf({ flags }: BenchArgs, profile: Selected['rules']): Selected['ru
 }
 
 /** Runs after the first write to a directory of their own, so that a difference can be looked into. */
-function jobOf({ board, dsnPath, timeoutSeconds, root, rules }: Selected, out: string, run: number, viaWorker: boolean): BoardJob {
+function jobOf({ board, dsnPath, timeoutSeconds, root, rules, limits }: Selected, out: string, run: number, viaWorker: boolean): BoardJob {
   const directory = viaWorker ? ['via-worker'] : run === 0 ? [] : [`repeat-${run + 1}`];
   const sesPath = join(out, 'route', ...directory, `${board}.ses`);
-  return { board, dsnPath, timeoutSeconds, job: 'route', args: { root, sesPath, viaWorker, ...rules } };
+  return { board, dsnPath, timeoutSeconds, job: 'route', args: { root, sesPath, viaWorker, ...rules, ...limits } };
 }
 
 /** The first `repeat` of the runs are direct. One more, if there is one, is through the worker protocol. */
