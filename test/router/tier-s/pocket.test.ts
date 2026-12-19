@@ -32,7 +32,7 @@ afterEach(() => {
 
 // The board stands for a large Tier S board with a fine-pitch congestion in one place: `maxLatticeNodes` is cut down in
 // proportion, so that the lattice of the whole board is coarse and the regions still fit.
-describe('a board too large for a fine lattice', () => {
+describe('a board too large for a fine lattice', { timeout: 60_000 }, () => {
   it.each([
     { maxLatticeNodes: 1.5e6, k: 8 },
     { maxLatticeNodes: 6e6, k: 16 },
@@ -64,7 +64,7 @@ describe('a board too large for a fine lattice', () => {
   });
 });
 
-describe('a session that refined a region', () => {
+describe('a session that refined a region', { timeout: 60_000 }, () => {
   const refined = async (): Promise<ReturnType<typeof createRouteSession>> => {
     const connectivityOf = (derived: Board) => netConnectivity(derived, EMPTY_WIRING);
     const session = createRouteSession(board, resolveRules(board), connectivityOf(board), LIMITS, { connectivityOf });

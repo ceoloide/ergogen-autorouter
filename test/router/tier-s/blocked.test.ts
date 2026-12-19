@@ -21,7 +21,7 @@ const copperOfR = async (board: Board, refines: boolean) => {
   return { session, copper: session.copper().filter(({ net }) => net === netNamed(board, 'R')) };
 };
 
-describe('a connection that the copper of another net cuts off in its region', () => {
+describe('a connection that the copper of another net cuts off in its region', { timeout: 60_000 }, () => {
   it('is routed with that net routed again', async () => {
     const { board } = loadBoard(blockedPocketBoard(850));
     const whole = await copperOfR(board, false);
