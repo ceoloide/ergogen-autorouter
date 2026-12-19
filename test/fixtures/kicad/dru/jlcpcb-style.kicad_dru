@@ -1,0 +1,42 @@
+# Fab limits in the style of a JLCPCB two-layer board, written for these tests.
+(version 1)
+
+(rule "Track width"
+  (condition "A.Type == 'Track'")
+  (constraint track_width (min 5mil)))
+
+(rule "Copper clearance"
+  (constraint clearance (min 0.127mm)))
+
+# Wider on the outer layers: lowered for every layer.
+(rule "Outer clearance"
+  (layer outer)
+  (constraint clearance (min 6mil)))
+
+(rule "Pad to pad"
+  (condition "A.Type == 'Pad' && B.Type == 'Pad'")
+  (constraint clearance (opt 0.2mm) (min 0.127mm)))
+
+(rule "Via size"
+  (constraint via_diameter (min 0.45mm)))
+
+(rule "Via drill"
+  (condition "A.Type == 'Via'")
+  (constraint hole_size (min 0.3mm) (max 6.3mm)))
+
+(rule "Plated drill"
+  (condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'")
+  (constraint hole_size (min 0.2mm)))
+
+(rule "Board edge"
+  (severity error)
+  (constraint edge_clearance (min 0.3mm)))
+
+(rule "Hole to copper"
+  (constraint hole_clearance (min 10mil)))
+
+(rule "Holes apart"
+  (constraint hole_to_hole (min 0.5mm)))
+
+(rule "Silkscreen"
+  (constraint silk_clearance (min 0.15mm)))

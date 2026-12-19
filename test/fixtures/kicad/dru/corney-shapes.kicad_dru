@@ -1,0 +1,18 @@
+# The five rule shapes of the Corney Island boards, with names and values of our own:
+# four constrain pads only, and one constrains the holes of plated pads.
+(version 1)
+(rule "SMD pads apart"
+  (condition "A.Type == 'Pad' && B.Type == 'Pad' && A.Pad_Type == 'SMD' && B.Pad_Type == 'SMD'")
+  (constraint clearance (min 0.2mm)))
+(rule "Plated hole to copper"
+  (condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'")
+  (constraint hole_clearance (min 0.3mm)))
+(rule "Plated annular ring"
+  (condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'")
+  (constraint annular_width (min 0.15mm)))
+(rule "Pad holes apart"
+  (condition "A.Type == 'Pad' && B.Type == 'Pad'")
+  (constraint hole_to_hole (min 0.5mm)))
+(rule "Unplated drill"
+  (condition "A.Type == 'Pad' && A.Pad_Type == 'NPTH, mechanical'")
+  (constraint hole_size (min 0.6mm)))
