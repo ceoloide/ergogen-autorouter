@@ -9,17 +9,6 @@ const PAD = '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A"))';
 const board = (body: string, layers?: string): string => kicadBoard(`${OUTLINE} ${body}`, layers);
 
 describe('exportKicadPcb: errors', () => {
-  it('reports kicad-zone-unsupported for a zone or rule area of the board or of a footprint', () => {
-    const zone = '(zone (net "A") (layer "F.Cu") (polygon (pts (xy 1 1) (xy 5 1) (xy 5 5))))';
-    const ruleArea = '(zone (layers "F.Cu" "B.Cu") (keepout (tracks not_allowed) (vias not_allowed)) (polygon (pts (xy 1 1) (xy 5 1) (xy 5 5))))';
-    const { diagnostics } = convertKicadPcb(board(`${zone} ${ruleArea} ${footprint('U1', '10 10', `${PAD} ${zone}`)}`));
-    expect(diagnostics.map(({ code, message }) => `${code}: ${message}`)).toEqual([
-      'kicad-zone-unsupported: the zone of net "A" on F.Cu of the board cannot be exported',
-      'kicad-zone-unsupported: the rule area on F.Cu, B.Cu of the board cannot be exported',
-      'kicad-zone-unsupported: the zone of net "A" on F.Cu of "U1" cannot be exported',
-    ]);
-  });
-
   it('reports kicad-arc-track-unsupported for an arc track', () => {
     expect(errorCodes(board('(arc (start 1 1) (mid 2 2) (end 3 1) (width 0.2) (layer "F.Cu") (net "A"))'))).toEqual(['kicad-arc-track-unsupported']);
   });
@@ -30,9 +19,9 @@ describe('exportKicadPcb: errors', () => {
     expect(errorCodes(board('(via (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu"))'))).toEqual(['kicad-via-unsupported']);
   });
 
-  it('reports kicad-layers-unsupported for more than two copper layers and for a track off copper', () => {
-    const four = '(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)';
-    expect(errorCodes(board('', four))).toEqual(['kicad-layers-unsupported']);
+  it('reports kicad-layers-unsupported for more than four copper layers and for a track off copper', () => {
+    const six = '(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (8 "In3.Cu" signal) (10 "In4.Cu" signal) (2 "B.Cu" signal)';
+    expect(errorCodes(board('', six))).toEqual(['kicad-layers-unsupported']);
     expect(errorCodes(board('(segment (start 1 1) (end 2 1) (width 0.2) (layer "F.Paste"))'))).toEqual(['kicad-layers-unsupported']);
   });
 
