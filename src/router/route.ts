@@ -14,7 +14,7 @@ import { buildProfiles } from './profiles.js';
 import { type RoutedConnection, type RoutedNet, copperOf, toWiring } from './routed.js';
 import { type CostModel, searchPath } from './search.js';
 import { type StaticMaps, buildStaticMaps } from './static-maps.js';
-import { type Batch, type ConnectionCopper, REGION_FINENESS, appendBatch, batchWiring, buildSubLattice, ownersOf, unroutedClusters, withFrozen } from './sublattice.js';
+import { type Batch, type ConnectionCopper, REGION_FINENESS, appendBatch, batchWiring, buildSubLattice, netsInside, netsNear, ownersOf, unroutedClusters, withFrozen } from './sublattice.js';
 import { type Remainder, fixedEndpoints, growTree } from './tree.js';
 
 export interface RouteProgress {
@@ -71,7 +71,10 @@ export interface RouteSession {
    * Keeps the attempt with the fewest missing connections after ripping any remaining conflicts.
    * If the session may refine regions (see `SessionOptions.connectivityOf`) and connections are still missing then, they
    * are routed again on the finest lattice that fits around them, cluster by cluster, with the copper of everything
-   * else fixed. The lattice of the whole board is let go first. This may expand as many nodes again as `effortLimit`.
+   * else fixed. Then, once for each cluster that still misses connections, they are routed with the copper of the other
+   * nets in its region lifted, and the nets that this crosses are routed again with them; that is kept if fewer
+   * connections are missing then. The lattice of the whole board is let go first. This may expand as many nodes again as
+   * `effortLimit`.
    * Rejects with a `DOMException` named `AbortError` if the signal is aborted.
    */
   run(hooks: RouteHooks): Promise<{ stoppedBy: StoppedBy; passes: number; expansions: number }>;
@@ -360,29 +363,48 @@ export function createRouteSession(
     const refine = async (stoppedBy: StoppedBy): Promise<StoppedBy> => {
       const coarsest = lattice.pitch;
       const effortLeft = Math.floor(effortLimit * REGION_EFFORT_SHARE) + expansions;
-      batches = [connectionCopper()];
+      /** The same array as `batches`. */
+      const kept: Batch[] = [connectionCopper()];
+      batches = kept;
       [prepared, lasting] = [undefined, undefined];
       routed.clear();
-      let frozen = batchWiring(board, batches);
+      let frozen = batchWiring(board, kept);
       let derived = withFrozen(board, frozen);
       let outcome = stoppedBy;
       // The finest lattice over a region that has fewer nodes than allowed, if it is finer than that of the whole board.
       const finer = REGION_FINENESS.filter((k) => pitchFor(profiles.finest, k) < coarsest);
       const latticeOver = (box: BBox): Lattice | undefined =>
         finer.map((k) => buildSubLattice(board, profiles, box, k, maxLatticeNodes)).find((other): other is Lattice => other !== null);
-      for (const cluster of unroutedClusters(derived, profiles, unroutedOn(derived), (box) => latticeOver(box) !== undefined)) {
-        if (passes >= maxPasses || expansions >= effortLeft) break;
-        const local = latticeOver(cluster.box);
-        const nets = new Set(cluster.nets);
-        const missing = unroutedOn(derived).filter(({ net }) => nets.has(net));
-        if (local === undefined || missing.length === 0) continue;
+      const canGoOn = (): boolean => passes < maxPasses && expansions < effortLeft;
+      const missingOn = (nets: ReadonlySet<NetId>): NetConnectivity[] => unroutedOn(derived).filter(({ net }) => nets.has(net));
+      const countUnrouted = (): number => unroutedOn(derived).reduce((sum, { unrouted }) => sum + unrouted, 0);
+      /** Keeps these batches. */
+      const keep = (others: readonly Batch[], wiring = batchWiring(board, others)): void => {
+        kept.splice(0, kept.length, ...others);
+        frozen = wiring;
+        derived = withFrozen(board, frozen);
+      };
+      const commit = (batch: Batch | null): void => {
+        if (batch === null) return;
+        kept.push(batch);
+        frozen = appendBatch(board, frozen, batch);
+        derived = withFrozen(board, frozen);
+      };
+      /**
+       * Routes the missing connections of the nets again in the region, with all other copper fixed. Returns their copper,
+       * or null if there was nothing to route.
+       */
+      const reroute = async (box: BBox, nets: ReadonlySet<NetId>): Promise<Batch | null> => {
+        const local = latticeOver(box);
+        const missing = missingOn(nets);
+        if (local === undefined || missing.length === 0) return null;
         const [passesBefore, expansionsBefore, routedBefore] = [passes, expansions, toRoute.size - unroutedOn(derived).length];
         const session = createRouteSession(
           derived,
           rules,
           missing,
           { seed, maxPasses: maxPasses - passes, effortLimit: effortLeft - expansions, timeLimitMs: timeLimitMs === null ? null : Math.max(0, timeLimitMs - clock.elapsedMs()), maxLatticeNodes },
-          { directions, region: { lattice: local, area: cluster.box } },
+          { directions, region: { lattice: local, area: box } },
         );
         const result = await session.run({
           ...(signal === undefined ? {} : { signal }),
@@ -390,12 +412,34 @@ export function createRouteSession(
             onProgress?.({ ...progress, phase: 'route', pass: passesBefore + progress.pass, netsTotal: toRoute.size, netsRouted: routedBefore + progress.netsRouted, expansions: expansionsBefore + progress.expansions }),
         });
         [passes, expansions] = [passesBefore + result.passes, expansionsBefore + result.expansions];
-        const batch = session.copper();
-        batches.push(batch);
         refinedPitch = Math.min(refinedPitch, session.pitch);
-        frozen = appendBatch(board, frozen, batch);
-        derived = withFrozen(board, frozen);
         if (result.stoppedBy !== 'converged') outcome = result.stoppedBy;
+        return session.copper();
+      };
+      const clusters = unroutedClusters(derived, profiles, unroutedOn(derived), (box) => latticeOver(box) !== undefined);
+      for (const cluster of clusters) {
+        if (!canGoOn()) break;
+        commit(await reroute(cluster.box, new Set(cluster.nets)));
+      }
+      // The copper of other nets can cut off what is still missing. Once for each cluster, the missing connections are
+      // routed with the copper of the other nets in the region lifted, and the nets that this crosses are then routed
+      // again with them. That is kept only if fewer connections are missing.
+      for (const cluster of clusters) {
+        if (!canGoOn()) break;
+        const nets = new Set(cluster.nets);
+        if (missingOn(nets).length === 0) continue;
+        const inside = new Set(netsInside(derived, cluster, kept.flat()));
+        if (inside.size === 0) continue;
+        const before = { batches: [...kept], frozen, unrouted: countUnrouted() };
+        const without = (ripped: ReadonlySet<NetId>): Batch[] => before.batches.map((batch) => batch.filter(({ net }) => !ripped.has(net)));
+        keep(without(inside));
+        const probe = await reroute(cluster.box, nets);
+        const crossed = new Set(netsNear(board, before.batches.flat().filter(({ net }) => inside.has(net)), probe ?? [], profiles.finest));
+        if (crossed.size > 0) {
+          keep(without(crossed));
+          commit(await reroute(cluster.box, new Set([...nets, ...crossed])));
+        }
+        if (crossed.size === 0 || countUnrouted() >= before.unrouted) keep(before.batches, before.frozen);
       }
       refinedRouted = toRoute.size - unroutedOn(derived).length;
       return outcome;

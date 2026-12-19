@@ -96,6 +96,34 @@ export function unroutedClusters(board: Board, profiles: Profiles, connectivity:
   return clusters.sort((a, b) => (a.nets[0] ?? 0) - (b.nets[0] ?? 0));
 }
 
+/** The nets of `coppers` that are not in the cluster and whose copper all lies in its region. In ascending order. */
+export function netsInside(board: Board, cluster: Cluster, coppers: readonly ConnectionCopper[]): NetId[] {
+  return [...boxesByNet(board, coppers)]
+    .filter(([net, boxes]) => !cluster.nets.includes(net) && boxes.length > 0 && boxes.every((box) => inside(box, cluster.box)))
+    .map(([net]) => net)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * The nets of `coppers` whose copper comes within `distance` of that of `batch`, by the boxes of their segments and
+ * vias. In ascending order.
+ */
+export function netsNear(board: Board, coppers: readonly ConnectionCopper[], batch: Batch, distance: number): NetId[] {
+  const near = batch.flatMap(({ wiring }) => copperBoxes(board, wiring)).map((box) => grown(box, distance));
+  return [...boxesByNet(board, coppers)]
+    .filter(([, boxes]) => boxes.some((box) => near.some((other) => overlap(box, other))))
+    .map(([net]) => net)
+    .sort((a, b) => a - b);
+}
+
+function boxesByNet(board: Board, coppers: readonly ConnectionCopper[]): Map<NetId, BBox[]> {
+  const boxes = new Map<NetId, BBox[]>();
+  for (const { net, wiring } of coppers) boxes.set(net, [...(boxes.get(net) ?? []), ...copperBoxes(board, wiring)]);
+  return boxes;
+}
+
+const copperBoxes = (board: Board, { wires, vias }: Wiring): BBox[] => [...wires.flatMap(wireBoxes), ...vias.flatMap((via) => viaBoxes(board, via))];
+
 /** The two parts whose boxes are nearest to each other, by the distance between their centres; the first if alone. */
 function nearestPair(parts: readonly (readonly BBox[])[]): (readonly BBox[])[] {
   let best: { distance: number; pair: (readonly BBox[])[] } = { distance: Infinity, pair: parts.slice(0, 1) };
@@ -182,3 +210,5 @@ function union(boxes: readonly BBox[]): BBox | null {
 const grown = ({ minX, minY, maxX, maxY }: BBox, by: number): BBox => ({ minX: minX - by, minY: minY - by, maxX: maxX + by, maxY: maxY + by });
 
 const overlap = (a: BBox, b: BBox): boolean => a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY;
+
+const inside = (a: BBox, b: BBox): boolean => a.minX >= b.minX && a.maxX <= b.maxX && a.minY >= b.minY && a.maxY <= b.maxY;

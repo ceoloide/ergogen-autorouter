@@ -48,3 +48,40 @@ export function pocketBoard(): string {
   (network ${nets.map((net) => `(net ${net} (pins ${pads.filter(([ref]) => ref.startsWith(net)).map(([ref]) => `${ref}-1`).join(' ')}))`).join(' ')})
   (wiring))`;
 }
+
+/**
+ * A board of 300 by 75 mm with one signal layer. In its middle, walls enclose a pocket of 10 by 10 mm with an opening
+ * of `opening` µm in its left side, at y 35 mm. Net P runs from a pad in the pocket out through the opening to a pad
+ * outside. Net R joins two pads in the pocket, 0.3 mm from its top and bottom walls, on a line between the opening and
+ * the pad of P: its straight wire cuts P off, but R can go around the pad of P instead.
+ *
+ * As in `pocketBoard`, a lattice coarse enough for the whole board cannot pass the opening, if it is 0.85 mm wide, and
+ * one over the region of the pocket can. None can if it is narrower than a wire with its clearances, 0.75 mm.
+ */
+export function blockedPocketBoard(opening: number): string {
+  const wall = (x0: number, y0: number, x1: number, y1: number): string => `(keepout "" (rect signal ${x0} ${y0} ${x1} ${y1}))`;
+  // The pocket is the inside of x 145..155 mm and y 30..40 mm; its walls are 1 mm thick.
+  const walls = [
+    wall(144000, 40000, 156000, 41000),
+    wall(144000, 29000, 156000, 30000),
+    wall(155000, 30000, 156000, 40000),
+    wall(144000, 30000, 145000, 35000 - opening / 2),
+    wall(144000, 35000 + opening / 2, 145000, 40000),
+  ];
+  const pads: [string, number, number][] = [
+    ['P1', 148000, 35000],
+    ['P2', 140000, 35000],
+    ['R1', 146500, 39400],
+    ['R2', 146500, 30600],
+  ];
+  const nets = ['P', 'R'];
+  return `(pcb blocked (resolution um 10) (unit um)
+  (structure (layer F (type signal))
+    (boundary (path pcb 0 0 0 300000 0 300000 75000 0 75000 0 0))
+    ${walls.join('\n    ')}
+    (via V) (rule (width 250) (clearance 250)))
+  (placement ${pads.map(([ref, x, y]) => `(component Pad (place ${ref} ${x} ${y} front 0))`).join(' ')})
+  (library (image Pad (pin Round 1 0 0)) (padstack Round (shape (circle F 600))) (padstack V (shape (circle F 600))))
+  (network ${nets.map((net) => `(net ${net} (pins ${pads.filter(([ref]) => ref.startsWith(net)).map(([ref]) => `${ref}-1`).join(' ')}))`).join(' ')})
+  (wiring))`;
+}

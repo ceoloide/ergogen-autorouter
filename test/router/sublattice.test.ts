@@ -5,7 +5,7 @@ import { loadBoard } from '../../src/model/load.js';
 import { resolveRules } from '../../src/model/rules.js';
 import { buildLattice, pitchFor } from '../../src/router/lattice.js';
 import { buildProfiles } from '../../src/router/profiles.js';
-import { batchWiring, buildSubLattice, joinedCopper, ownersOf, unroutedClusters, withFrozen } from '../../src/router/sublattice.js';
+import { batchWiring, buildSubLattice, joinedCopper, netsInside, netsNear, ownersOf, unroutedClusters, withFrozen } from '../../src/router/sublattice.js';
 import { netConnectivity } from '../../src/verify/connectivity.js';
 import { verifyBoard } from '../../src/verify/verify.js';
 import { netNamed } from '../fixtures/router/search/boards.js';
@@ -113,6 +113,30 @@ describe('the clusters of unrouted nets', () => {
     const [cluster] = unroutedClusters(wider, buildProfiles(wider, resolveRules(wider)), ofWider, narrower(300_000));
     expect(cluster?.box).toEqual({ minX: 800_000 - 2500 - 96_000, minY: 100_000 - 2500 - 96_000, maxX: 900_000 + 2500 + 96_000, maxY: 100_000 + 2500 + 96_000 });
     expect(unroutedClusters(wider, buildProfiles(wider, resolveRules(wider)), ofWider, narrower(200_000))).toEqual([]);
+  });
+});
+
+describe('the copper of other nets near a cluster', () => {
+  // From B1 to B2, between the pads of A, and on to x 50 mm.
+  const across = { net: B, wiring: { wires: [wire(B, [150_000, 50_000], [150_000, 150_000])], vias: [] } };
+  const onwards = { net: B, wiring: { wires: [wire(B, [150_000, 150_000], [500_000, 150_000])], vias: [] } };
+  const far = { net: C, wiring: { wires: [wire(C, [800_000, 100_000], [900_000, 100_000])], vias: [] } };
+  const ofA = { nets: [A], box: { minX: 0, minY: 0, maxX: 300_000, maxY: 200_000 } };
+
+  it('is inside its region if all copper of a net is', () => {
+    expect(netsInside(board, ofA, [across, far])).toEqual([B]);
+    expect(netsInside(board, ofA, [across, onwards, far])).toEqual([]);
+    expect(netsInside(board, { ...ofA, nets: [A, B] }, [across])).toEqual([]);
+  });
+
+  it('is near copper that comes within the distance of it', () => {
+    // A straight wire from A1 to A2 crosses B; C is 60 mm away.
+    const straight = [{ net: A, wiring: { wires: [wire(A, [100_000, 100_000], [200_000, 100_000])], vias: [] } }];
+    expect(netsNear(board, [across, far], straight, 4000)).toEqual([B]);
+    // A wire below B1 is 1 mm from it, wire edges 0.8 mm apart: near within 1 mm, not within 0.5 mm.
+    const below = [{ net: A, wiring: { wires: [wire(A, [100_000, 40_000], [200_000, 40_000])], vias: [] } }];
+    expect(netsNear(board, [across], below, 10_000)).toEqual([B]);
+    expect(netsNear(board, [across], below, 5000)).toEqual([]);
   });
 });
 
