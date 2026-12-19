@@ -1,0 +1,37 @@
+(pcb two-layer.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  10000 0  10000 -10000  0 -10000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pins (place J1 0 0 front 0))
+  )
+  (library
+    (image Pins
+      (pin Tht h1 1000 -1500)
+      (pin Tht h2 9000 -2500)
+      (pin Tht v1 2000 -4000)
+      (pin Tht v2 3000 -9000)
+      (pin Tht w1 8000 -4000)
+      (pin Tht w2 7000 -9000)
+      (pin Tht d1 4000 -4500)
+      (pin Tht d2 6000 -8500)
+    )
+    (padstack Tht (shape (circle F.Cu 800)) (shape (circle B.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net H (pins J1-h1 J1-h2))
+    (net V (pins J1-v1 J1-v2))
+    (net W (pins J1-w1 J1-w2))
+    (net D (pins J1-d1 J1-d2))
+  )
+  (wiring
+  )
+)

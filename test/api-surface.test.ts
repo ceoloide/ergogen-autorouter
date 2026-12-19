@@ -76,6 +76,8 @@ interface SpecAutorouteOptions extends SpecRuleOptions {
   effortLimit?: number;
   timeLimitMs?: number;
   maxLatticeNodes?: number;
+  // Of M7: the preferred axis of a layer, by name.
+  layerDirections?: Readonly<Record<string, 'horizontal' | 'vertical'>>;
   signal?: AbortSignal;
   onProgress?: (p: RouteProgress) => void;
 }

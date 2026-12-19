@@ -1,11 +1,11 @@
 import type { Diagnostic } from '../dsn/diagnostics.js';
 import { type Point, dot, orient, sqDist } from '../geom/point.js';
-import { type Board, EMPTY_WIRING, type NetConnectivity, type NetId, type Wire, type Wiring } from '../model/board.js';
+import { type Board, EMPTY_WIRING, type LayerId, type NetConnectivity, type NetId, type Wire, type Wiring } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
 import { buildAccess } from './access.js';
 import { cleanupWiring } from './cleanup.js';
 import { type Clock, startClock } from './clock.js';
-import type { RouterContext } from './context.js';
+import type { Axis, RouterContext } from './context.js';
 import { type Lattice, buildLattice, pitchFor } from './lattice.js';
 import { conflictsOf, crowdedPadsOf, negotiatedCost, pressureOf, recordConflict } from './negotiate.js';
 import { netOrder } from './net-order.js';
@@ -86,14 +86,15 @@ export interface RouteSession {
 }
 
 /**
- * Prepares to route the parts of each net that `connectivity` lists. The maps of the board are built when they are
- * first needed. Throws `RangeError` if `maxLatticeNodes` is too small for the board.
+ * Prepares to route the parts of each net that `connectivity` lists, with the preferred axes of `directions`. The maps
+ * of the board are built when they are first needed. Throws `RangeError` if `maxLatticeNodes` is too small for the board.
  */
 export function createRouteSession(
   board: Board,
   rules: Rules,
   connectivity: readonly NetConnectivity[],
   { seed, maxPasses, effortLimit, timeLimitMs, maxLatticeNodes }: RouteLimits,
+  directions: ReadonlyMap<LayerId, Axis> = new Map(),
 ): RouteSession {
   const profiles = buildProfiles(board, rules);
   let lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes });
@@ -105,7 +106,7 @@ export function createRouteSession(
     if (prepared !== undefined) return prepared;
     if (maps?.lattice !== lattice) maps = buildStaticMaps(board, rules, profiles, lattice);
     const access = buildAccess(board, rules, profiles, maps, longNecks);
-    prepared = { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access) };
+    prepared = { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access), directions };
     return prepared;
   };
 
