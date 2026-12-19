@@ -7,6 +7,7 @@ import { applySesToKicadPcb } from '../../../src/kicad/import.js';
 import { parseKicadPcb } from '../../../src/kicad/parse.js';
 import { loadBoard } from '../../../src/model/load.js';
 import { viaDrill } from '../../../src/model/via-name.js';
+import { createPrng } from '../../../src/router/prng.js';
 import { PROTECTED, at, board, ses, sesWith, type Dialect } from './helpers.js';
 
 const DIALECTS: readonly Dialect[] = ['codes', 'names'];
@@ -69,33 +70,36 @@ describe('applySesToKicadPcb: the splice', () => {
   });
 
   it('only inserts before the closing parenthesis, and the tracks read back at the routed coordinates (property)', () => {
-    // A linear congruential generator, so that the cases are the same on every run.
-    let state = 12345;
-    const next = (n: number): number => {
-      state = (state * 1103515245 + 12345) % 2 ** 31;
-      return state % n;
-    };
-    const point = (): [number, number] => [next(300_000) / 10_000, next(200_000) / 10_000];
+    const random = createPrng(12345);
+    const point = (): [number, number] => [random(300_000) / 10_000, random(200_000) / 10_000];
+    const seen = { segments: 0, vias: 0, names: 0, crlf: 0 };
     for (let run = 0; run < 40; run++) {
-      const dialect = DIALECTS[next(2)] ?? 'codes';
+      const dialect = DIALECTS[random(2)] ?? 'codes';
       let pcb = board(dialect);
-      if (next(2) === 1) pcb = pcb.replace(/\n/g, '\r\n');
+      if (random(2) === 1) {
+        pcb = pcb.replace(/\n/g, '\r\n');
+        seen.crlf++;
+      }
+      if (dialect === 'names') seen.names++;
       const nets = { A: [] as string[], B: [] as string[], C: [] as string[] };
-      const expected: string[] = [];
-      for (let count = 1 + next(6); count > 0; count--) {
-        const net = (['A', 'B', 'C'] as const)[next(3)] ?? 'A';
-        const layer = next(2) === 0 ? 'F.Cu' : 'B.Cu';
-        const width = 1000 + next(4000);
-        if (next(4) === 0) {
+      // The SES lists the nets as A, B, C, and the file gets their segments in that order.
+      const expected = { A: [] as string[], B: [] as string[], C: [] as string[] };
+      let vias = 0;
+      for (let count = 1 + random(6); count > 0; count--) {
+        const net = (['A', 'B', 'C'] as const)[random(3)] ?? 'A';
+        const layer = random(2) === 0 ? 'F.Cu' : 'B.Cu';
+        const width = 1000 + random(4000);
+        if (random(4) === 0) {
           const [x, y] = point();
           nets[net].push(`(via Via[0-1]_600:300_um ${at(x, y)})`);
+          vias++;
         } else {
-          const points = Array.from({ length: 2 + next(3) }, point);
+          const points = Array.from({ length: 2 + random(3) }, point);
           nets[net].push(`(wire (path ${layer} ${width} ${points.map(([x, y]) => at(x, y)).join(' ')}))`);
           for (let index = 1; index < points.length; index++) {
             const [[x0, y0], [x1, y1]] = [points[index - 1] ?? [0, 0], points[index] ?? [0, 0]];
             // In the file's own units, y downwards.
-            expected.push(`${net} ${layer} ${width} ${at(x0, -y0)} ${at(x1, -y1)}`);
+            expected[net].push(`${net} ${layer} ${width} ${at(x0, -y0)} ${at(x1, -y1)}`);
           }
         }
       }
@@ -106,9 +110,13 @@ describe('applySesToKicadPcb: the splice', () => {
       const read = parseKicadPcb(out).pcb;
       const units = (mm: string): number => Math.round(Number(mm) * 10_000);
       const written = (read?.segments ?? []).slice(3).map(({ net, layer, width, start, end }) => `${net} ${layer} ${units(width)} ${[start, end].map(({ x, y }) => `${units(x)} ${units(y)}`).join(' ')}`);
-      expect(written).toEqual(expected);
-      expect(read?.vias.length).toBe(1 + Object.values(nets).flat().filter((item) => item.startsWith('(via')).length);
+      expect(written).toEqual([...expected.A, ...expected.B, ...expected.C]);
+      expect(read?.vias.length).toBe(1 + vias);
+      seen.segments += written.length;
+      seen.vias += vias;
     }
+    // The cases cover both dialects, both line endings, segments and vias.
+    for (const count of Object.values(seen)) expect(count).toBeGreaterThan(0);
   });
 });
 
