@@ -6,7 +6,8 @@ import { route } from './commands/route.js';
 import { verify } from './verify.js';
 
 const USAGE = `usage:
-  ergogen-autorouter route <in.dsn> -o <out.ses> [--seed <n>] [--max-passes <n>] [--effort-limit <n>] [--time-limit-ms <n>]
+  ergogen-autorouter route <in.dsn> -o <out.ses> [--seed <n>] [--max-passes <n>] [--effort-limit <n>] [--max-lattice-nodes <n>]
+                           [--time-limit-ms <n>]
                            [--layer-direction <layer>=horizontal|vertical ...] [--rules <file.json>] [--edge-clearance <µm>]
                            [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
   ergogen-autorouter verify <board.dsn> [<board.ses>] [--rules <file.json>] [--edge-clearance <µm>] [--hole-clearance <µm>]
@@ -31,6 +32,7 @@ bench flags:
   --set <name>  --board <id> (repeatable)  --jobs <n>  --out <dir> (default bench-out)
 bench route flags:
   --edge-clearance <µm>  --hole-clearance <µm>  --repeat <n>  --min-clean <0..1> (default 1)  --report-only
+  --effort-limit <n>  --max-passes <n>  --max-lattice-nodes <n>  --timeout-seconds <n>  --ledger <file.json>
 bench kicad-roundtrip flags:
   --variant committed|kicad10|both (default committed)  --dru (with the board's board.kicad_dru)  --edge-clearance <µm>
   --hole-clearance <µm>  --repeat <n>  --report-only

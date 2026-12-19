@@ -7,11 +7,19 @@ export const ROUTE_FLAGS = {
   seed: { type: 'string' },
   'max-passes': { type: 'string' },
   'effort-limit': { type: 'string' },
+  'max-lattice-nodes': { type: 'string' },
   'time-limit-ms': { type: 'string' },
   'layer-direction': { type: 'string', multiple: true },
   ...RULE_FLAGS,
   json: { type: 'boolean' },
 } as const satisfies FlagConfig;
+
+/** The value of a flag that takes an integer of at least 1. */
+export function positiveFlag(flags: FlagValues, name: string): number | undefined {
+  const text = textFlag(flags, name);
+  if (text !== undefined && !/^[1-9]\d*$/.test(text)) throw new UsageError(`--${name} must be a positive whole number, not "${text}"`);
+  return text === undefined ? undefined : Number(text);
+}
 
 /** Routes a DSN and writes the SES, also if connections are missing. Returns 0 iff none is. */
 export async function route(args: readonly string[]): Promise<number> {
@@ -31,6 +39,7 @@ export function autorouteOptions(flags: FlagValues, rules: RuleOptions): Autorou
   const seed = countFlag(flags, 'seed');
   const maxPasses = countFlag(flags, 'max-passes');
   const effortLimit = countFlag(flags, 'effort-limit');
+  const maxLatticeNodes = positiveFlag(flags, 'max-lattice-nodes');
   const timeLimitMs = countFlag(flags, 'time-limit-ms');
   const layerDirections = layerDirectionsOf(flags['layer-direction']);
   return {
@@ -38,6 +47,7 @@ export function autorouteOptions(flags: FlagValues, rules: RuleOptions): Autorou
     ...(seed === undefined ? {} : { seed }),
     ...(maxPasses === undefined ? {} : { maxPasses }),
     ...(effortLimit === undefined ? {} : { effortLimit }),
+    ...(maxLatticeNodes === undefined ? {} : { maxLatticeNodes }),
     ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
     ...(layerDirections === undefined ? {} : { layerDirections }),
   };

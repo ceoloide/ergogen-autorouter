@@ -37,6 +37,11 @@ export type SetName =
   | 'beat'
   | 'deferred'
   | 'canary'
+  | 'multilayer-gt4'
+  | 'deferred-clean'
+  | 'tier-s'
+  | 'tier-s-clean'
+  | 'tier-s-beat'
   | 'tier-a'
   | 'tier-b'
   | 'tier-c'
@@ -55,6 +60,11 @@ const SETS: Readonly<Record<SetName, (board: ManifestBoard) => boolean>> = {
   beat: ({ deferred, baselineClean }) => !deferred && !baselineClean,
   deferred: ({ deferred }) => deferred,
   canary: (board) => inParity(board) && board.canary,
+  'multilayer-gt4': ({ dsnLayers }) => dsnLayers > 4,
+  'deferred-clean': ({ deferred, baselineClean }) => deferred && baselineClean,
+  'tier-s': ({ tier }) => tier === 'S',
+  'tier-s-clean': ({ tier, baselineClean }) => tier === 'S' && baselineClean,
+  'tier-s-beat': ({ tier, baselineClean }) => tier === 'S' && !baselineClean,
   'tier-a': inParityTier('A'),
   'tier-b': inParityTier('B'),
   'tier-c': inParityTier('C'),
@@ -67,7 +77,7 @@ export function isSetName(name: string): name is SetName {
   return Object.hasOwn(SETS, name);
 }
 
-/** The boards of a set, in manifest order. The tiers, `canary` and the `noplane` sets are subsets of `parity`. */
+/** The boards of a set, in manifest order. The tiers, `canary` and the `noplane` sets are subsets of `parity`; the Tier S and `multilayer-gt4` sets are subsets of `deferred`. */
 export function selectSet(manifest: Manifest, set: SetName): ManifestBoard[] {
   return manifest.boards.filter(SETS[set]);
 }
