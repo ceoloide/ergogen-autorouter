@@ -84,12 +84,13 @@ export function applyRuleOverrides(board: Board, options: RuleOptions = {}): { b
   const classes = board.classes.map((netClass): NetClass => {
     const rule = ruleNamed(netClasses, netClass.name);
     const owner = `net class "${netClass.name}"`;
-    const via = viaOf(netClass, rule?.via ?? all?.via);
+    const given = rule?.via ?? all?.via;
+    const via = viaOf(netClass, given);
     return {
       ...netClass,
       width: raised(owner, 'width', unitsOf(rule?.width ?? all?.width) ?? netClass.width),
       clearance: raised(owner, 'clearance', unitsOf(rule?.clearance ?? all?.clearance) ?? netClass.clearance),
-      ...(via === netClass.via ? {} : { via, vias: [via] }),
+      ...(given === undefined && via === netClass.via ? {} : { via, vias: [via] }),
     };
   });
   const defaults: Board['defaults'] = {

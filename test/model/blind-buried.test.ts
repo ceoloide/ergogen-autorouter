@@ -93,6 +93,14 @@ describe('a rule override of the via of a class', () => {
     expect(board.classes.map(({ name, via, vias }) => [name, via, vias])).toEqual([['Stacked', 4, [4]], ['Plain', 0, [0]]]);
   });
 
+  it('replaces every via of the class even when the through via that it names is already the primary via', () => {
+    const fixture = fixtureBoard();
+    const named: Board = { ...fixture, vias: fixture.vias.map((via, id) => (id === 0 ? { ...via, name: 'Via[0-3]_600:300_um' } : via)) };
+    const { board } = applyRuleOverrides(named, { netClasses: { Stacked: { via: { diameter: 600, drill: 300 } } } });
+    expect(board.vias).toEqual(named.vias);
+    expect(board.classes.map(({ name, via, vias }) => [name, via, vias])).toEqual([['Stacked', 0, [0]], ['Plain', 0, [0]]]);
+  });
+
   it('does not reuse a via of the board whose name says through but whose padstack is not', () => {
     const board = buildClean(fourLayers(['F', 'In1'], { network: '(class C (circuit (use_via T)))' }));
     const named: Board = { ...board, vias: [...board.vias, { name: 'Via[0-3]_700:350_um', diameter: 7000, layers: [0, 1] }] };
