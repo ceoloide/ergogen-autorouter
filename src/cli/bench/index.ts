@@ -5,6 +5,7 @@ import { UsageError, readArgs, textFlag } from '../args.js';
 import { accessCommand } from './access.js';
 import { calibrateCommand } from './calibrate.js';
 import { type BenchCommand, PATH_FLAGS } from './command.js';
+import { kicadExportCommand } from './kicad-export.js';
 import { isSetName, manifestCommand } from './manifest.js';
 import { parseCommand } from './parse.js';
 import { routeCommand } from './route.js';
@@ -15,6 +16,7 @@ const COMMANDS: ReadonlyMap<string, BenchCommand> = new Map([
   ['calibrate', calibrateCommand],
   ['access', accessCommand],
   ['route', routeCommand],
+  ['kicad-export', kicadExportCommand],
 ]);
 
 /** Runs a bench command and writes its summary to `<out>/<command>[-<set>].json`. Returns 0 iff its gate is met. */
