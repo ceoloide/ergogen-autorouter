@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { autoroute, verifySes } from '../../src/index.js';
+import { type AutorouteOptions, autoroute, verifySes } from '../../src/index.js';
 import { readFixture } from '../helpers/fixtures.js';
 import { CompiledPackage } from './compile.js';
 
@@ -60,6 +60,11 @@ describe('route', { timeout: 30_000 }, () => {
   it.each([
     ['tree.dsn', ['--seed', '2'], { seed: 2 }],
     ['narrow.dsn', ['--min-neck-width', '99.6'], { minNeckWidth: 99.6 }],
+    [
+      'tree.dsn',
+      ['--layer-direction', 'F.Cu=vertical', '--layer-direction', 'B.Cu=vertical', '--layer-direction', 'F.Cu=horizontal'],
+      { layerDirections: { 'F.Cu': 'horizontal', 'B.Cu': 'vertical' } } satisfies AutorouteOptions,
+    ],
     ['crossing.dsn', ['--edge-clearance', '700', '--hole-clearance', '300'], { edgeClearance: 700, holeClearance: 300 }],
     [
       'crossing.dsn',
@@ -78,6 +83,8 @@ describe('route', { timeout: 30_000 }, () => {
     ['an unknown flag', ['crossing.dsn', '-o', 'x.ses', '--fast'], 'UsageError'],
     ['a bad number', ['crossing.dsn', '-o', 'x.ses', '--max-passes', '1.5'], 'UsageError: --max-passes must be a whole number'],
     ['a bad length', ['crossing.dsn', '-o', 'x.ses', '--edge-clearance', '1mm'], 'UsageError'],
+    ['a bad axis', ['crossing.dsn', '-o', 'x.ses', '--layer-direction', 'F.Cu=diagonal'], 'UsageError: --layer-direction must be'],
+    ['a direction without a layer', ['crossing.dsn', '-o', 'x.ses', '--layer-direction', 'horizontal'], 'UsageError: --layer-direction must be'],
     ['a missing file', ['missing.dsn', '-o', 'x.ses'], 'ENOENT'],
     ['a missing rules file', ['crossing.dsn', '-o', 'x.ses', '--rules', 'missing.json'], 'ENOENT'],
     ['rules that cannot apply', ['crossing.dsn', '-o', 'x.ses', '--rules', 'bad-rules.json'], 'RangeError: minimums.viaDrill'],

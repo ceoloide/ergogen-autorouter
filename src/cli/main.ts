@@ -6,7 +6,8 @@ import { verify } from './verify.js';
 
 const USAGE = `usage:
   ergogen-autorouter route <in.dsn> -o <out.ses> [--seed <n>] [--max-passes <n>] [--effort-limit <n>] [--time-limit-ms <n>]
-                           [--rules <file.json>] [--edge-clearance <µm>] [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
+                           [--layer-direction <layer>=horizontal|vertical ...] [--rules <file.json>] [--edge-clearance <µm>]
+                           [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
   ergogen-autorouter verify <board.dsn> [<board.ses>] [--rules <file.json>] [--edge-clearance <µm>] [--hole-clearance <µm>]
                             [--min-neck-width <µm>] [--json]
   ergogen-autorouter bench manifest [--check] --pcbench-dir <dir> --baseline <json>

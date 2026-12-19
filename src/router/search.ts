@@ -2,7 +2,7 @@ import { sqDist } from '../geom/point.js';
 import { type BBox, bbox } from '../geom/shapes.js';
 import type { NetId } from '../model/board.js';
 import type { EntrySegment } from './access.js';
-import type { RouterContext } from './context.js';
+import type { Axis, RouterContext } from './context.js';
 import type { Lattice } from './lattice.js';
 import { type PathStep, type RoutedConnection, entryAt } from './routed.js';
 import { viaLegal, wireLegal } from './static-maps.js';
@@ -38,6 +38,12 @@ export interface CostModel {
 const ORTHOGONAL = 10;
 /** The base cost of a step at 45°. */
 const DIAGONAL = 14;
+
+/**
+ * What a move on a layer with a preferred axis costs more for each lattice step across that axis: half a step along
+ * it. A move across the axis and one at 45° each take one such step.
+ */
+export const CROSS_AXIS = 5;
 
 /** The base cost of a via. */
 export const VIA_COST = 20 * ORTHOGONAL;
@@ -84,6 +90,10 @@ const MOVES = [
 
 const FROM_VIA = FROM_MOVE + MOVES.length;
 
+/** The base cost of each move of `MOVES`, in that order, on a layer with this preferred axis, or none. */
+const moveBases = (axis: Axis | undefined): readonly number[] =>
+  MOVES.map(({ dx, dy, base }) => base + (axis === undefined ? 0 : CROSS_AXIS * Math.abs(axis === 'horizontal' ? dy : dx)));
+
 /** The cost of a node that has not been reached. No step can lead to a node at this cost or a higher one. */
 const UNREACHED = 2 ** 32 - 1;
 
@@ -124,8 +134,9 @@ export function findPath(context: RouterContext, request: SearchRequest, cost: C
 
 /** Does what `findPath` does, and yields after every `EXPANSIONS_PER_STEP` nodes, so that other tasks can run meanwhile. */
 export function* searchPath(context: RouterContext, request: SearchRequest, cost: CostModel): Generator<void, SearchResult> {
-  const { board, rules, profiles, lattice, maps, access, occupancy } = context;
+  const { board, rules, profiles, lattice, maps, access, occupancy, directions } = context;
   const { history } = occupancy;
+  const basesOf = lattice.layers.map((layer) => moveBases(directions?.get(layer)));
   const { net, maxExpansions } = request;
   const wireProfile = profiles.wireOf(net);
   const viaProfile = profiles.viaOf(net);
@@ -259,10 +270,12 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
           reachGoal({ cost: nodeCost + planeDropCost(column), node, isMeeting: false, endEntry: null, planeDrop: true });
         }
       }
-      for (const { dx, dy, base, from } of MOVES) {
+      const bases = basesOf[layerSlot] ?? [];
+      for (const { dx, dy, from } of MOVES) {
         const [toX, toY] = [x + dx, y + dy];
         if (toX < 0 || toX >= width || toY < 0 || toY >= height) continue;
         const to = node + dy * width + dx;
+        const base = bases[from - FROM_MOVE] ?? Infinity;
         if (nodeCost + base >= (costs[to] ?? 0)) continue; // Saves the lookups. The cost of a step is not below its base.
         reach(to, toX, toY, layerSlot, nodeCost + wireCost(base, layerSlot, columnAt(toX, toY)), from);
       }
