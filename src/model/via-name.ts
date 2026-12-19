@@ -14,7 +14,7 @@ export function viaPadstackName(layerCount: number, diameter: number, drill: num
 const SIZES = /_(\d{1,6}(?:\.\d{1,6})?):(\d{1,6}(?:\.\d{1,6})?)_um$/;
 
 /** The drill of a via in units, which only its name can carry: null unless it ends `_<d>:<k>_um` and `d` is its diameter. */
-export function viaDrill(via: ViaPadstack): number | null {
+export function viaDrill(via: Pick<ViaPadstack, 'name' | 'diameter'>): number | null {
   const match = SIZES.exec(via.name);
   if (match === null) return null;
   const [, diameter = '', drill = ''] = match;

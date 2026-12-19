@@ -3,7 +3,7 @@ import { type Shape, bbox, capsule, circle } from '../geom/shapes.js';
 import { EPS } from '../geom/units.js';
 import type { Board, LayerId, NetComponent, NetConnectivity, NetId, Wiring } from '../model/board.js';
 
-/** A pad, plane, wire or via. All of its copper is connected, also across layers. */
+/** A pad, plane, wire or via. All of its copper is connected, also across layers: a via joins those of its padstack. */
 interface Item {
   /** The list of `NetComponent` that holds `index`. */
   readonly list: keyof NetComponent;
@@ -56,7 +56,7 @@ function itemsOf(board: Board, routed: Wiring): Item[] {
   ];
 }
 
-function wiringItems({ layers, vias: padstacks }: Board, { wires, vias }: Wiring, wireList: Item['list'], viaList: Item['list']): Item[] {
+function wiringItems({ vias: padstacks }: Board, { wires, vias }: Wiring, wireList: Item['list'], viaList: Item['list']): Item[] {
   return [
     ...wires.map(({ net, layer, width, points }, index): Item => {
       const copper = points.slice(1).map((to, segment) => ({ layer, shape: capsule(points[segment] ?? to, to, width / 2) }));
@@ -66,7 +66,7 @@ function wiringItems({ layers, vias: padstacks }: Board, { wires, vias }: Wiring
       const padstack = padstacks[via];
       if (padstack === undefined) throw new RangeError(`the wiring refers to via padstack ${via}, which the board does not have`);
       const shape = circle(at, padstack.diameter / 2);
-      return { list: viaList, index, net, copper: layers.map(({ id }) => ({ layer: id, shape })) };
+      return { list: viaList, index, net, copper: padstack.layers.map((layer) => ({ layer, shape })) };
     }),
   ];
 }

@@ -53,14 +53,15 @@ export function structureViolations(board: Board, routed: Wiring, items: readonl
     });
   };
 
-  const allLayers = board.layers.map(({ id }) => id);
+  /** A via of a net must be one that its class allows, and is anchored on the layers of its padstack only. */
   const viaViolations = ({ net, at, via }: Via, index: number): Violation[] => {
     const a: ItemRef = { kind: 'via', index, origin: 'router', net };
     const violation = (kind: Violation['kind']): Violation => ({ kind, layer: null, at, a });
+    const padstack = board.vias[via];
     return [
-      ...(net === null || board.classes[board.nets[net]?.classId ?? -1]?.via === via ? [] : [violation('via-padstack')]),
+      ...(net === null || board.classes[board.nets[net]?.classId ?? -1]?.vias.includes(via) === true ? [] : [violation('via-padstack')]),
       ...(onGrid(at) ? [] : [violation('off-grid')]),
-      ...(anchored(at, a, allLayers, (board.vias[via]?.diameter ?? 0) / 2) ? [] : [violation('dangling')]),
+      ...(anchored(at, a, padstack?.layers ?? [], (padstack?.diameter ?? 0) / 2) ? [] : [violation('dangling')]),
     ];
   };
 

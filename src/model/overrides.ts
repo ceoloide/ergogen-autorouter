@@ -17,9 +17,9 @@ const ruleNamed = (rules: RuleOptions['netClasses'], name: string): NetClassRule
 /**
  * The board with `allNetClasses`, `netClasses` and `minimums` in its classes and structure defaults: the same object if
  * none of them is set. A via that a class needs is the entry named by `viaPadstackName` if there is one, else appended,
- * so that the indices of the input vias stay valid. The diagnostics are warnings.
+ * so that the indices of the input vias stay valid, and the class then uses that via alone. The diagnostics are warnings.
  * Throws `RangeError` for a length that is not positive, a drill not below its diameter, or a via name that the board
- * already has for another diameter.
+ * already has for another diameter or for a via that is not through.
  */
 export function applyRuleOverrides(board: Board, options: RuleOptions = {}): { board: Board; diagnostics: Diagnostic[] } {
   const { allNetClasses: all, netClasses, minimums } = options;
@@ -72,20 +72,24 @@ export function applyRuleOverrides(board: Board, options: RuleOptions = {}): { b
     const found = viaIds.get(padstack);
     if (found === undefined) {
       viaIds.set(padstack, vias.length);
-      return vias.push({ name: padstack, diameter }) - 1;
+      return vias.push({ name: padstack, diameter, layers: board.layers.map(({ id }) => id) }) - 1;
     }
-    if (vias[found]?.diameter !== diameter) throw new RangeError(`via "${padstack}" of the board does not have a diameter of ${toUm(diameter)} µm`);
+    const existing = vias[found];
+    if (existing?.diameter !== diameter || existing.layers.length !== board.layers.length) {
+      throw new RangeError(`via "${padstack}" of the board is not a through via with a diameter of ${toUm(diameter)} µm`);
+    }
     return found;
   };
 
   const classes = board.classes.map((netClass): NetClass => {
     const rule = ruleNamed(netClasses, netClass.name);
     const owner = `net class "${netClass.name}"`;
+    const via = viaOf(netClass, rule?.via ?? all?.via);
     return {
       ...netClass,
       width: raised(owner, 'width', unitsOf(rule?.width ?? all?.width) ?? netClass.width),
       clearance: raised(owner, 'clearance', unitsOf(rule?.clearance ?? all?.clearance) ?? netClass.clearance),
-      via: viaOf(netClass, rule?.via ?? all?.via),
+      ...(via === netClass.via ? {} : { via, vias: [via] }),
     };
   });
   const defaults: Board['defaults'] = {

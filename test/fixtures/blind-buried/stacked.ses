@@ -1,0 +1,46 @@
+(session "blind-buried"
+  (base_design "blind-buried")
+  (placement
+    (resolution um 10)
+    (component Front
+      (place P1 20000 -50000 front 0)
+      (place Q1 20000 -150000 front 0)
+    )
+    (component Back
+      (place P2 280000 -50000 front 0)
+      (place Q2 280000 -150000 front 0)
+    )
+  )
+  (was_is)
+  (routes
+    (resolution um 10)
+    (parser)
+    (library_out
+      (padstack BlindTop
+        (shape (circle F 5000 0 0))
+        (shape (circle In1 5000 0 0))
+        (attach off)
+      )
+      (padstack BlindBottom
+        (shape (circle In2 5000 0 0))
+        (shape (circle B 5000 0 0))
+        (attach off)
+      )
+      (padstack Buried
+        (shape (circle In1 4000 0 0))
+        (shape (circle In2 4000 0 0))
+        (attach off)
+      )
+    )
+    (network_out
+      (net A
+        (wire (path In1 2000 20000 -50000 150000 -50000))
+        (wire (path In2 2000 150000 -50000 280000 -50000))
+        (via BlindTop 100000 -100000 (type protect))
+        (via BlindTop 20000 -50000)
+        (via Buried 150000 -50000)
+        (via BlindBottom 280000 -50000)
+      )
+    )
+  )
+)

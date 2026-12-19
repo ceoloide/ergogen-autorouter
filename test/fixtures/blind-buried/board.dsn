@@ -1,0 +1,37 @@
+(pcb blind-buried
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer In1 (type signal))
+    (layer In2 (type signal))
+    (layer B (type signal))
+    (boundary (path pcb 0 0 0 30000 0 30000 -20000 0 -20000 0 0))
+    (via_keepout "" (polygon In2 0 14000 -16000 16000 -16000 16000 -18000 14000 -18000))
+    (via Through BlindTop BlindBottom Buried)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Front (place P1 2000 -5000 front 0) (place Q1 2000 -15000 front 0))
+    (component Back (place P2 28000 -5000 front 0) (place Q2 28000 -15000 front 0))
+  )
+  (library
+    (image Front (pin FrontPad 1 0 0))
+    (image Back (pin BackPad 1 0 0))
+    (padstack FrontPad (shape (circle F 800)) (attach off))
+    (padstack BackPad (shape (circle B 800)) (attach off))
+    (padstack Through (shape (circle F 600)) (shape (circle In1 600)) (shape (circle In2 600)) (shape (circle B 600)) (attach off))
+    (padstack BlindTop (shape (circle F 500)) (shape (circle In1 500)) (attach off))
+    (padstack BlindBottom (shape (circle B 500)) (shape (circle In2 500)) (attach off))
+    (padstack Buried (shape (circle In1 400 0 0)) (shape (circle In2 400 0 0)) (attach off))
+  )
+  (network
+    (net A (pins P1-1 P2-1))
+    (net C (pins Q1-1 Q2-1))
+    (class Stacked A (circuit (use_via Through BlindTop BlindBottom Buried BlindTop)) (rule (width 200) (clearance 200)))
+    (class Plain C (circuit (use_via Through)) (rule (width 200) (clearance 200)))
+  )
+  (wiring
+    (via BlindTop 10000 -10000 (net A))
+  )
+)

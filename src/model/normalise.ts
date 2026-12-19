@@ -36,14 +36,17 @@ interface Copper {
 const padCopper = ({ pads }: Board): Copper[] =>
   pads.flatMap(({ id, net, copper }) => copper.map(({ layer, shape }) => ({ pad: id, net, layer, shape, box: bbox(shape) })));
 
-/** The copper of the input wires and vias. A via is on every layer. */
-function wiringCopper({ wiring, vias, layers }: Board): Copper[] {
+/** The copper of the input wires and vias. A via is on the layers of its padstack. */
+function wiringCopper({ wiring, vias }: Board): Copper[] {
   const copper = (net: NetId | null, layer: LayerId, shape: Shape): Copper => ({ pad: null, net, layer, shape, box: bbox(shape) });
   return [
     ...wiring.wires.flatMap(({ net, layer, width, points }) =>
       points.slice(1).map((to, index) => copper(net, layer, capsule(points[index] ?? to, to, width / 2))),
     ),
-    ...wiring.vias.flatMap(({ net, at, via }) => layers.map(({ id }) => copper(net, id, circle(at, (vias[via]?.diameter ?? 0) / 2)))),
+    ...wiring.vias.flatMap(({ net, at, via }) => {
+      const shape = circle(at, (vias[via]?.diameter ?? 0) / 2);
+      return (vias[via]?.layers ?? []).map((layer) => copper(net, layer, shape));
+    }),
   ];
 }
 

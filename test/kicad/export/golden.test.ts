@@ -167,9 +167,9 @@ describe('exportKicadPcb: every pad shape on rotated front and back footprints',
   it('writes µm with resolution 10, KiCad\'s default class and via, and the board rectangle as the boundary', () => {
     expect(dsn).toContain('(resolution um 10)');
     expect(board.layers.map(({ name }) => name)).toEqual(['F.Cu', 'B.Cu']);
-    expect(board.classes).toEqual([{ name: 'kicad_default', width: 2000, clearance: 2000, via: 0 }]);
+    expect(board.classes).toEqual([{ name: 'kicad_default', width: 2000, clearance: 2000, via: 0, vias: [0] }]);
     expect(board.defaults).toEqual({ width: 2000, clearance: 2000, smdSmdClearance: 500 });
-    expect(board.vias).toEqual([{ name: 'Via[0-1]_600:300_um', diameter: 6000 }]);
+    expect(board.vias).toEqual([{ name: 'Via[0-1]_600:300_um', diameter: 6000, layers: [0, 1] }]);
     expect(board.nets.map(({ name }) => name)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
     const outline = board.outline?.shape.skeleton;
     expect(outline?.kind === 'region' ? outline.rings.map(({ points }) => points.length) : null).toEqual([4]);

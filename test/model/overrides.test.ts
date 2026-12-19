@@ -96,8 +96,8 @@ describe('applyRuleOverrides', () => {
 
   it('appends a via that the board does not have, once', () => {
     const { board: on } = applyRuleOverrides(board, { netClasses: { Signal: { via: { diameter: 450.5, drill: 200 } }, Power: { via: { diameter: 450.5, drill: 200 } } } });
-    expect(on.vias).toEqual([...board.vias, { name: 'Via[0-1]_450.5:200_um', diameter: 4505 }]);
-    expect(on.classes.map(({ via }) => via)).toEqual([2, 2, 0]);
+    expect(on.vias).toEqual([...board.vias, { name: 'Via[0-1]_450.5:200_um', diameter: 4505, layers: [0, 1] }]);
+    expect(on.classes.map(({ via, vias }) => [via, vias])).toEqual([[2, [2]], [2, [2]], [0, [0]]]);
   });
 
   it('floors a via whose drill it knows, and keeps one whose drill it does not with a warning', () => {
@@ -107,7 +107,7 @@ describe('applyRuleOverrides', () => {
       ['Power', 'Plain'],
       ['structure-default', 'Via[0-1]_800:300_um'],
     ]);
-    expect(on.vias).toEqual([...board.vias, { name: 'Via[0-1]_800:300_um', diameter: 8000 }]);
+    expect(on.vias).toEqual([...board.vias, { name: 'Via[0-1]_800:300_um', diameter: 8000, layers: [0, 1] }]);
     expect(on.wiring).toBe(board.wiring);
     expect(diagnostics.map(({ code }) => code)).toEqual(['rule-raised-to-minimum', 'rule-via-drill-unknown', 'rule-raised-to-minimum']);
   });
