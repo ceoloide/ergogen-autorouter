@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "board": "Aleste-520EX_aleste",
+      "reason": "Not clean in either deferred-clean lane: 121 unrouted before T27d, 69 in the base lane (default effortLimit, 1800 s) and 19 in the retry lane (effortLimit 1.2e9, 5400 s), identical over two runs in each. Its one refinement cluster covers almost the whole board on the k=8 sub-lattice and uses up the refinement effort before any retry runs.",
+      "approvedBy": "operator, 2026-12-19 (T27d)"
+    },
+    {
+      "board": "Own-Mailbox-Hardware_pierre",
+      "reason": "Not clean in either deferred-clean lane: 5 unrouted before T27d, 3 in the base lane (default effortLimit, 1800 s) and 1 in the retry lane (effortLimit 1.2e9, 5400 s), identical over two runs in each. The retry reroutes the last connection together with 9 crossed DDR3 nets, stalls and is reverted.",
+      "approvedBy": "operator, 2026-12-19 (T27d)"
+    },
+    {
+      "board": "RainbowFox_RainbowFox",
+      "reason": "Not clean in either deferred-clean lane: 92 unrouted before T27d, 52 in the base lane (default effortLimit, 1800 s) and 2 in the retry lane (effortLimit 1.2e9, 5400 s), identical over two runs in each. Refinement leaves 7 connections missing and the retries route 5 of them.",
+      "approvedBy": "operator, 2026-12-19 (T27d)"
+    },
+    {
+      "board": "kitspace_Unifying",
+      "reason": "Not clean in either deferred-clean lane: 1 unrouted before T27d, in the base lane (default effortLimit, 1800 s) and in the retry lane (effortLimit 1.2e9, 5400 s), identical over two runs in each. Its whole-board k=16 lattice fits under maxLatticeNodes, so refinement never applies; the missing connection is left to the whole-board negotiation loop, outside T27d.",
+      "approvedBy": "operator, 2026-12-19 (T27d)"
+    }
+  ]
+}
