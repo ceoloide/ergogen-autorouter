@@ -56,7 +56,7 @@ The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `NetClassRule`, 
 | `netClasses` | None: the DSN's rules | A `NetClassRule` per class, by the DSN's class name. It wins over `allNetClasses` field by field. An unknown class name is a `rule-class-unknown` warning. |
 | `minimums` | None | Floors `{ width?, clearance?, viaDiameter?, viaDrill? }` under the rules of every class, from the DSN or from the two options above. `width` also floors `minNeckWidth`. Each raised value is a `rule-raised-to-minimum` warning. |
 
-A `NetClassRule` is `{ width?, clearance?, via? }`, where `via` is `{ diameter, drill }` of a through via. A class's width and clearance are `max(minimums, netClasses[name] ?? allNetClasses ?? the DSN's)`; the board's defaults, which rule copper without a net, take `allNetClasses` and `minimums` the same way. The clearance between two SMD pads never changes. A via that the rules need is named `Via[0-<n-1>]_<diameter>:<drill>_um`, and the DSN's own via padstacks keep their place, so its wiring stays valid. The drill of a DSN via is only known if its padstack has a name of that form; otherwise `minimums.viaDrill` leaves the class's via as it is, with a `rule-via-drill-unknown` warning. A length that is not finite and above 0, or a drill not smaller than its via, is a `RangeError`. With none of the three options set, every result is the same as without them.
+A `NetClassRule` is `{ width?, clearance?, via? }`, where `via` is `{ diameter, drill }` of a through via. A class's width and clearance are `max(minimums, netClasses[name] ?? allNetClasses ?? the DSN's)`; the board's defaults, which rule copper without a net, take `allNetClasses` and `minimums` the same way. The clearance between two SMD pads never changes. A via that the rules need is named `Via[0-<n-1>]_<diameter>:<drill>_um`, and the DSN's own via padstacks keep their place, so its wiring stays valid. The drill of a DSN via is only known if its padstack has a name of that form; otherwise `minimums.viaDiameter` and `minimums.viaDrill` leave the class's via as it is, with a `rule-via-drill-unknown` warning, unless `netClasses` or `allNetClasses` give the class a `via`. A length that is not finite and above 0, or a drill not smaller than its via, is a `RangeError`. With none of the three options set, every result is the same as without them.
 
 `autoroute` also takes:
 
@@ -217,7 +217,7 @@ Every constraint gets one `DruOutcome` `{ rule, constraint, outcome, approximate
 | --- | --- |
 | `applied` | Lowered. The router and the check hold at least its bound wherever it concerns a track or via. |
 | `partial` | Lowered, but it may also concern something they do not check, such as a `hole_clearance` to plated holes or a `max` bound. One `dru-not-enforced` warning. |
-| `not-enforced` | It may concern a track or via, but nothing is lowered: `hole_clearance` of plated holes only, `annular_width`, `hole_to_hole` and every type outside the table. One `dru-not-enforced` warning. |
+| `not-enforced` | It may concern a track or via, but nothing is lowered: `hole_clearance` of plated holes only, `annular_width`, `hole_to_hole`, every type outside the table and a `max` without a `min`. One `dru-not-enforced` warning. |
 | `input-only` | It cannot concern a track or via, such as a rule on pads only. |
 | `ignored` | It has neither `min` nor `max`, or its type is about silkscreen, courtyard, text, solder mask or paste, or zone connections. |
 
