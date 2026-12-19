@@ -38,6 +38,8 @@ describe('bench kicad-export', () => {
       ['plane', 'required-goal'],
       ['moved', 'ergogen-corpus'],
       ['zone', 'ergogen-corpus'],
+      ['holed', 'ergogen-corpus'],
+      ['filled', 'ergogen-corpus'],
       ['no-net', 'ergogen-corpus'],
     ].map(([board_id, priority]) => ({ board_id, priority }));
     compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: entries }));
@@ -45,10 +47,14 @@ describe('bench kicad-export', () => {
     board('same', { 'unrouted.kicad_pcb': pcb(), 'unrouted.dsn': reference });
     board('kicad10', { 'unrouted.kicad_pcb': pcb(), 'unrouted.kicad10.kicad_pcb': pcb(), 'unrouted.dsn': asKicad10(reference) });
     board('moved', { 'unrouted.kicad_pcb': pcb('0.01'), 'unrouted.dsn': reference });
-    // The reference's plane is 20 µm wider than the zone.
-    const zone = (x: string): string => `(zone (net "A") (layer "B.Cu") (polygon (pts (xy 1 1) (xy ${x} 1) (xy ${x} 39))))`;
-    board('plane', { 'unrouted.kicad_pcb': pcb('0', zone('39')), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39'))) });
+    // A triangular plane, with a hole or not. In `zone`, the reference's plane is 20 µm wider; in `holed` and `filled`,
+    // only one side has the hole.
+    const zone = (x: string, hole = ''): string => `(zone (net "A") (layer "B.Cu") (polygon (pts (xy 1 1) (xy ${x} 1) (xy ${x} 39))) ${hole})`;
+    const hole = '(polygon (pts (xy 30 5) (xy 35 5) (xy 35 10)))';
+    board('plane', { 'unrouted.kicad_pcb': pcb('0', zone('39', hole)), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39', hole))) });
     board('zone', { 'unrouted.kicad_pcb': pcb('0', zone('39')), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39.02'))) });
+    board('holed', { 'unrouted.kicad_pcb': pcb('0', zone('39', hole)), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39'))) });
+    board('filled', { 'unrouted.kicad_pcb': pcb('0', zone('39')), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39', hole))) });
     board('no-net', { 'unrouted.kicad_pcb': pcb('0', '(zone (layer "B.Cu") (polygon (pts (xy 1 1) (xy 39 1) (xy 39 39))))'), 'unrouted.dsn': reference });
   });
   afterAll(() => compiled.remove());
@@ -76,14 +82,15 @@ describe('bench kicad-export', () => {
     expect(summary).toMatchObject({ gateMet: true, passed: 3 });
   });
 
-  it('fails a board whose pad moved, one whose plane differs by more than 10 µm, and one with a zone it cannot export', () => {
+  it('fails a board whose pad moved, those whose plane differs by more than 10 µm or by a hole, and one with a zone it cannot export', () => {
     const { status, stdout } = bench('--ergogen-set', 'secondary');
     expect(stdout).toContain('FAILED moved (committed): pads: pad "1" of "U1" at (20.0097, 19.9974) mm has no counterpart of the same net and copper\n');
-    expect(stdout).toContain(
-      'FAILED zone (committed): planes: the plane of net A on B.Cu has no counterpart of the same area\n  planes: the reference\'s plane of net A on B.Cu has no counterpart\n',
-    );
+    const planes = 'planes: the plane of net A on B.Cu has no counterpart of the same area\n  planes: the reference\'s plane of net A on B.Cu has no counterpart\n';
+    expect(stdout).toContain(`FAILED zone (committed): ${planes}`);
+    expect(stdout).toContain(`FAILED holed (committed): ${planes}`);
+    expect(stdout).toContain(`FAILED filled (committed): ${planes}`);
     expect(stdout).toContain('FAILED no-net (committed): kicad-zone-unsupported: the zone on B.Cu of the board has no net and cannot be exported\n');
-    expect(stdout).toContain('passed: 0 of 3 boards\nbench kicad-export: gate MISSED\n');
+    expect(stdout).toContain('passed: 0 of 5 boards\nbench kicad-export: gate MISSED\n');
     expect(status).toBe(1);
   });
 

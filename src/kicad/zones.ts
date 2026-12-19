@@ -1,5 +1,5 @@
 import type { Diagnostic } from '../dsn/diagnostics.js';
-import { type Point, cross, orient } from '../geom/point.js';
+import { type Point, cross, dot, orient } from '../geom/point.js';
 import { roundHalfEven } from '../geom/units.js';
 import type { KicadPcb, KicadZone } from './document.js';
 import { CHORD_TOLERANCE, boardTransform, ptsPoints } from './outline.js';
@@ -85,18 +85,45 @@ const same = (a: Point, b: Point): boolean => a.x === b.x && a.y === b.y;
 
 /**
  * Why the rings are not an outline with holes that a DSN area with windows holds, which it reads by even-odd fill:
- * each hole must lie within the outline, and no two holes may overlap.
+ * every ring must enclose an area, each hole must lie within the outline, and no two holes may overlap; they may touch.
  */
 function shapeProblem(rings: readonly (readonly Point[])[]): string | undefined {
   const [outline, ...holes] = rings;
   if (outline === undefined) return 'has no outline';
-  if (rings.some((points) => points.length < 3)) return 'has an outline or hole of fewer than 3 points';
+  if (rings.some((points) => points.length < 3 || doubleArea(points) === 0)) return 'has an outline or hole that encloses no area';
   for (const [index, hole] of holes.entries()) {
-    if (hole.some((p) => locate(p, outline) === 'outside') || crosses(hole, outline)) return 'has a hole that is not within its outline';
-    const other = holes.slice(index + 1).find((next) => hole.some((p) => locate(p, next) === 'inside') || next.some((p) => locate(p, hole) === 'inside') || crosses(hole, next));
-    if (other !== undefined) return 'has holes that overlap';
+    if (places(hole, outline).has('outside')) return 'has a hole that is not within its outline';
+    for (const next of holes.slice(index + 1)) {
+      // A hole without a part outside the other lies within it, which an equal one does too.
+      const there = places(hole, next);
+      if (there.has('inside') || !there.has('outside') || places(next, hole).has('inside')) return 'has holes that overlap';
+    }
   }
   return undefined;
+}
+
+/** Twice the signed area of a ring. */
+function doubleArea(points: readonly Point[]): number {
+  return edges(points).reduce((sum, [a, b]) => sum + a.x * b.y - b.x * a.y, 0);
+}
+
+/**
+ * Where the boundary of ring `a` runs relative to ring `b`. The vertices of `b` on an edge of `a` cut it into parts
+ * that are each inside, on or outside `b` as a whole, as their midpoints are, unless the edge crosses an edge of `b`:
+ * then it is both inside and outside.
+ */
+function places(a: readonly Point[], b: readonly Point[]): Set<'inside' | 'on' | 'outside'> {
+  const found = new Set<'inside' | 'on' | 'outside'>();
+  for (const [p, q] of edges(a)) {
+    const cuts = b.filter((v) => cross(p, q, v) === 0 && dot(p, q, v) > 0 && dot(p, q, v) < dot(p, q, q)).sort((u, v) => dot(p, q, u) - dot(p, q, v));
+    const stops = [p, ...cuts, q];
+    stops.slice(1).forEach((end, index) => {
+      const start = stops[index] ?? end;
+      found.add(locate({ x: start.x + end.x, y: start.y + end.y }, b));
+    });
+  }
+  if (crosses(a, b)) found.add('inside').add('outside');
+  return found;
 }
 
 /** Whether an edge of one ring crosses an edge of the other at a point inside both edges. */
@@ -106,12 +133,17 @@ function crosses(a: readonly Point[], b: readonly Point[]): boolean {
 
 const edges = (points: readonly Point[]): [Point, Point][] => points.map((p, index) => [p, points[(index + 1) % points.length] ?? p]);
 
-/** Where `p` is relative to the ring, exactly: all numbers are integers. */
-function locate(p: Point, points: readonly Point[]): 'inside' | 'on' | 'outside' {
+/**
+ * Where the point `twice / 2` is relative to the ring, exactly: each product is an integer below 2^53, and the
+ * difference of two keeps its sign.
+ */
+function locate(twice: Point, points: readonly Point[]): 'inside' | 'on' | 'outside' {
   let inside = false;
   for (const [a, b] of edges(points)) {
-    if (cross(a, b, p) === 0 && Math.min(a.x, b.x) <= p.x && p.x <= Math.max(a.x, b.x) && Math.min(a.y, b.y) <= p.y && p.y <= Math.max(a.y, b.y)) return 'on';
-    if ((a.y > p.y) !== (b.y > p.y) && (cross(a, b, p) > 0) === (b.y > a.y)) inside = !inside;
+    const side = (b.x - a.x) * (twice.y - 2 * a.y) - (b.y - a.y) * (twice.x - 2 * a.x);
+    const within = 2 * Math.min(a.x, b.x) <= twice.x && twice.x <= 2 * Math.max(a.x, b.x) && 2 * Math.min(a.y, b.y) <= twice.y && twice.y <= 2 * Math.max(a.y, b.y);
+    if (side === 0 && within) return 'on';
+    if ((2 * a.y > twice.y) !== (2 * b.y > twice.y) && (side > 0) === (b.y > a.y)) inside = !inside;
   }
   return inside ? 'inside' : 'outside';
 }

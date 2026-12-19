@@ -125,9 +125,33 @@ describe('exportKicadPcb: zones that cannot be exported', () => {
     expect(errorCodes(board('(zone (net "A") (layer "F.Cu"))'))).toEqual(['kicad-zone-unsupported']);
   });
 
+  it('reports kicad-zone-unsupported for holes that overlap or leave the outline through shared corners and edges', () => {
+    const zone = (outline: string, holes: string): string[] => messages(board(`(zone (net "A") (layer "F.Cu") ${outline} ${holes})`));
+    const ring = (...points: number[][]): string => `(polygon (pts ${points.map(([x, y]) => `(xy ${x} ${y})`).join(' ')}))`;
+    const hole = (x0: number, y0: number, x1: number, y1: number): string => ring([x0, y0], [x1, y0], [x1, y1], [x0, y1]);
+    const overlap = ['kicad-zone-unsupported: the zone of net "A" on F.Cu of the board has holes that overlap and cannot be exported'];
+    // One hole is half of the other: they share three edges.
+    expect(zone(SQUARE, `${hole(5, 5, 15, 15)} ${hole(5, 5, 15, 10)}`)).toEqual(overlap);
+    expect(zone(SQUARE, `${hole(5, 5, 15, 15)} ${hole(5, 5, 15, 15)}`)).toEqual(overlap);
+    // A diamond whose corners are on the edges of a square hole.
+    expect(zone(SQUARE, `${hole(4, 4, 12, 12)} ${ring([8, 4], [12, 8], [8, 12], [4, 8])}`)).toEqual(overlap);
+    // A hole that fills the bay of a U-shaped outline: each of its corners is a corner of the outline.
+    const bay = ring([1, 1], [20, 1], [20, 20], [15, 20], [15, 5], [5, 5], [5, 20], [1, 20]);
+    expect(zone(bay, hole(5, 5, 15, 20))).toEqual([
+      'kicad-zone-unsupported: the zone of net "A" on F.Cu of the board has a hole that is not within its outline and cannot be exported',
+    ]);
+    expect(zone(ring([1, 1], [10, 1], [20, 1]), '')).toEqual([
+      'kicad-zone-unsupported: the zone of net "A" on F.Cu of the board has an outline or hole that encloses no area and cannot be exported',
+    ]);
+  });
+
   it('accepts holes that touch each other or the outline', () => {
     const touching = '(polygon (pts (xy 1 5) (xy 5 5) (xy 5 10) (xy 1 10))) (polygon (pts (xy 5 5) (xy 10 5) (xy 10 10) (xy 5 10)))';
     expect(exported(board(`(zone (net "A") (layer "F.Cu") ${SQUARE} ${touching})`)).board.planes).toHaveLength(1);
+    // Within the U-shaped outline, a hole along its bottom whose top edge runs through both inner corners of the bay.
+    const bay = '(polygon (pts (xy 1 1) (xy 20 1) (xy 20 20) (xy 15 20) (xy 15 5) (xy 5 5) (xy 5 20) (xy 1 20)))';
+    const below = '(polygon (pts (xy 3 2) (xy 17 2) (xy 17 5) (xy 3 5)))';
+    expect(exported(board(`(zone (net "A") (layer "F.Cu") ${bay} ${below})`)).diagnostics).toEqual([]);
   });
 
   it('reports kicad-layers-unsupported for a zone on a copper layer that the board does not have', () => {

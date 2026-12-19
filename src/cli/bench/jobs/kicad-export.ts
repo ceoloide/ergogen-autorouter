@@ -124,6 +124,37 @@ function sameCopper(a: readonly Shape[], b: readonly Shape[], tolerance: number)
   return a.flatMap(boundary).every((p) => distanceTo(p, b) <= tolerance) && b.flatMap(boundary).every((p) => distanceTo(p, a) <= tolerance);
 }
 
+/**
+ * Whether two regions are the same point set within `tolerance`: each point of the boundary of one is within it of
+ * both the other and the other's complement. A part of a ring with the region on both sides or on neither, such as the
+ * bridge of a hole written into its outline, is not on the boundary.
+ */
+function sameRegion(a: Shape, b: Shape, tolerance: number): boolean {
+  return onBoundaryOf(a, b, tolerance) && onBoundaryOf(b, a, tolerance);
+}
+
+/** Whether each point of the boundary of the first region is within `tolerance` of both the second and its complement. */
+function onBoundaryOf({ skeleton }: Shape, { skeleton: other }: Shape, tolerance: number): boolean {
+  if (skeleton.kind !== 'region' || other.kind !== 'region') return false;
+  const complement = { ...other, inverted: !other.inverted };
+  const covered = (p: Point): boolean => pointSkeletonDistance(p, skeleton) === 0;
+  return skeleton.rings.every(({ points }) =>
+    points.every((a, index) => {
+      const b = points[(index + 1) % points.length] ?? a;
+      const length = Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2);
+      if (length === 0) return true;
+      const count = Math.ceil(length / STEP);
+      // Half a unit to either side of the middle of each step along the edge.
+      const side = { x: (a.y - b.y) / length / 2, y: (b.x - a.x) / length / 2 };
+      return Array.from({ length: count }, (_, step) => (step + 0.5) / count).every((t) => {
+        const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+        const boundary = covered({ x: p.x + side.x, y: p.y + side.y }) !== covered({ x: p.x - side.x, y: p.y - side.y });
+        return !boundary || (pointSkeletonDistance(p, other) <= tolerance && pointSkeletonDistance(p, complement) <= tolerance);
+      });
+    }),
+  );
+}
+
 /** The convex hull of the points, counter-clockwise. */
 function convexHull(points: readonly Point[]): Point[] {
   const sorted = [...points].sort((p, q) => p.x - q.x || p.y - q.y);
@@ -352,7 +383,7 @@ class Comparison {
     this.count('vias', ours.wiring.vias.length);
   }
 
-  /** Planes one to one by net and layer, each the same area within 10 µm. */
+  /** Planes one to one by net and layer, each the same area within 10 µm, holes included. */
   private planes(): void {
     const { ours, reference } = this;
     const planes = (board: Board) => board.planes.map(({ net, layer, shape }) => ({ net: this.netName(board, net), layer: board.layers[layer]?.name, shape }));
@@ -361,7 +392,7 @@ class Comparison {
     for (const plane of planes(ours)) {
       const match = [...unmatched].find((index) => {
         const other = theirs[index];
-        return other !== undefined && other.net === plane.net && other.layer === plane.layer && sameCopper([plane.shape], [other.shape], CURVED);
+        return other !== undefined && other.net === plane.net && other.layer === plane.layer && sameRegion(plane.shape, other.shape, CURVED);
       });
       if (match === undefined) this.mismatch('planes', `the plane of net ${plane.net} on ${plane.layer} has no counterpart of the same area`);
       else unmatched.delete(match);
