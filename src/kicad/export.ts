@@ -13,6 +13,7 @@ import { UNITS_PER_MM, boardOutline } from './outline.js';
 import { type PadCopper, type PadHole, exportPad } from './pads.js';
 import { parseKicadPcb } from './parse.js';
 import { trackNets } from './track-nets.js';
+import { type ZoneArea, zoneAreas } from './zones.js';
 
 /**
  * KiCad's board-level rules for a board without a project, in µm (B6): the first layer of rules for a board that
@@ -47,9 +48,10 @@ export function kicadPcbToDsn(pcbText: string): string {
 }
 
 /**
- * The DSN document of a two-layer board without zones: what `loadBoard` must read as the board that KiCad's own DSN
- * export describes, except that holes keep their drill size (see `KICAD_DEFAULT_RULES`). Never throws; `document` is
- * absent iff an error diagnostic is present. Every construct that it cannot export is an error.
+ * The DSN document of a board of 1 to 4 copper layers: what `loadBoard` must read as the board that KiCad's own DSN
+ * export describes, except that holes keep their drill size (see `KICAD_DEFAULT_RULES`) and zones map as `zoneAreas`
+ * says. Never throws; `document` is absent iff an error diagnostic is present. Every construct that it cannot export
+ * is an error.
  */
 export function exportKicadPcb(pcb: KicadPcb): { document?: DsnDocument; diagnostics: Diagnostic[] } {
   try {
@@ -161,9 +163,13 @@ class Exporter {
   readonly padstackIds = new Map<string, string>();
   readonly images = new Map<string, DsnDocument['library']['images'][number]>();
   readonly imageIds = new Map<string, string>();
+  readonly zones: readonly ZoneArea[];
 
   constructor(readonly pcb: KicadPcb) {
     this.layers = pcb.copperLayers.map(({ name }) => name);
+    const { areas, diagnostics } = zoneAreas(pcb);
+    this.zones = areas;
+    this.diagnostics.push(...diagnostics);
   }
 
   error(code: string, path: string, message: string): void {
@@ -231,15 +237,10 @@ class Exporter {
   /** Reports what the board has that the export cannot hold. */
   checkBoard(): void {
     const { pcb } = this;
-    if (this.layers.length === 0 || this.layers.length > 2) {
-      this.error('kicad-layers-unsupported', 'kicad_pcb/layers', `the board has ${this.layers.length} copper layers: only 1 or 2 can be exported`);
+    if (this.layers.length === 0 || this.layers.length > 4) {
+      this.error('kicad-layers-unsupported', 'kicad_pcb/layers', `the board has ${this.layers.length} copper layers: only 1 to 4 can be exported`);
     }
     for (const layer of this.layers) this.writable(layer, 'layer name', 'kicad_pcb/layers');
-    const zones = [...pcb.zones.map((zone) => ({ zone, owner: 'the board' })), ...pcb.footprints.flatMap(({ ref, zones: own }) => own.map((zone) => ({ zone, owner: `"${ref}"` })))];
-    for (const { zone, owner } of zones) {
-      const what = zone.keepout === undefined ? `the zone${zone.net === undefined ? '' : ` of net "${zone.net}"`}` : 'the rule area';
-      this.error('kicad-zone-unsupported', 'kicad_pcb/zone', `${what} on ${zone.layers.join(', ')} of ${owner} cannot be exported`);
-    }
     for (const arc of pcb.arcs) {
       this.error('kicad-arc-track-unsupported', 'kicad_pcb/arc', `the arc track on ${arc.layer} at (${arc.start.x}, ${arc.start.y}) mm cannot be exported`);
     }
@@ -259,7 +260,7 @@ class Exporter {
       refs.add(ref);
       this.writable(ref, 'reference', 'kicad_pcb/footprint');
     }
-    const used = new Set([...pcb.segments, ...pcb.vias].flatMap(({ net }) => net ?? []));
+    const used = new Set([...pcb.segments, ...pcb.vias, ...this.zones].flatMap(({ net }) => net ?? []));
     for (const { pads } of pcb.footprints) for (const { net } of pads) if (net !== undefined) used.add(net);
     for (const net of used) this.writable(net, 'net name', 'kicad_pcb/net');
   }
@@ -363,6 +364,11 @@ class Exporter {
     wiring: DsnDocument['wiring'],
   ): DsnDocument {
     const ringPoints = (ring: readonly { x: number; y: number }[]): DsnXY[] => ring.map(({ x, y }) => ({ x: unitsText(x), y: unitsText(y) }));
+    // An outline and its holes as windows.
+    const area = (layer: string, [outer = [], ...holes]: readonly (readonly { x: number; y: number }[])[]): DsnArea => {
+      const polygon = (ring: readonly { x: number; y: number }[]): DsnShape => ({ kind: 'polygon', layer, width: '0', points: ringPoints(ring) });
+      return { id: '', shape: polygon(outer), windows: holes.map(polygon) };
+    };
     const placement = new Map<string, DsnDocument['placement'][number]['places'][number][]>();
     for (const { image, place } of footprints) placement.set(image, [...(placement.get(image) ?? []), place]);
 
@@ -370,7 +376,7 @@ class Exporter {
     for (const { ref, pins } of footprints) {
       for (const { name, net } of pins) if (net !== undefined) pinsOfNet.set(net, [...(pinsOfNet.get(net) ?? []), pinRef(ref, name)]);
     }
-    const copperNets = [...wiring.wires, ...wiring.vias].flatMap(({ net }) => net ?? []);
+    const copperNets = [...wiring.wires, ...wiring.vias, ...this.zones].flatMap(({ net }) => net ?? []);
     const nets = [...new Set([...pinsOfNet.keys(), ...copperNets])].sort();
     const [defaultVia = ''] = vias.names;
 
@@ -385,9 +391,12 @@ class Exporter {
           const points = ringPoints(ring);
           return { kind: 'path', layer: 'pcb', width: '0', points: [...points, ...points.slice(0, 1)] };
         }),
-        planes: [],
-        keepouts: outline.cutouts.map((cutout) => ({ id: '', shape: { kind: 'polygon', layer: 'signal', width: '0', points: ringPoints(cutout) }, windows: [] })),
-        viaKeepouts: [],
+        planes: this.zones.flatMap(({ kind, net, layer, rings }) => (kind === 'plane' && net !== undefined ? [{ ...area(layer, rings), net }] : [])),
+        keepouts: [
+          ...outline.cutouts.map((cutout) => area('signal', [cutout])),
+          ...this.zones.flatMap(({ kind, layer, rings }) => (kind === 'keepout' ? [area(layer, rings)] : [])),
+        ],
+        viaKeepouts: this.zones.flatMap(({ kind, layer, rings }) => (kind === 'via_keepout' ? [area(layer, rings)] : [])),
         vias: [defaultVia],
         rule: { width: CLASS.width, clearances: [{ value: CLASS.clearance }, { value: CLASS.smdSmdClearance, type: 'smd_smd' }] },
       },

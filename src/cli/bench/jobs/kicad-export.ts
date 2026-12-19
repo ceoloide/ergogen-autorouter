@@ -201,6 +201,7 @@ class Comparison {
     const slotHoles = this.pads();
     this.holes(slotHoles);
     this.wiring();
+    this.planes();
     this.outline(withoutOutline);
   }
 
@@ -349,6 +350,27 @@ class Comparison {
     }
     for (const index of free) this.mismatch('wiring', `the reference's via at ${mm(theirVias[index]?.at ?? { x: 0, y: 0 })} has no counterpart`);
     this.count('vias', ours.wiring.vias.length);
+  }
+
+  /** Planes one to one by net and layer, each the same area within 10 µm. */
+  private planes(): void {
+    const { ours, reference } = this;
+    const planes = (board: Board) => board.planes.map(({ net, layer, shape }) => ({ net: this.netName(board, net), layer: board.layers[layer]?.name, shape }));
+    const theirs = planes(reference);
+    const unmatched = new Set(theirs.map((_, index) => index));
+    for (const plane of planes(ours)) {
+      const match = [...unmatched].find((index) => {
+        const other = theirs[index];
+        return other !== undefined && other.net === plane.net && other.layer === plane.layer && sameCopper([plane.shape], [other.shape], CURVED);
+      });
+      if (match === undefined) this.mismatch('planes', `the plane of net ${plane.net} on ${plane.layer} has no counterpart of the same area`);
+      else unmatched.delete(match);
+    }
+    for (const index of unmatched) {
+      const other = theirs[index];
+      if (other !== undefined) this.mismatch('planes', `the reference's plane of net ${other.net} on ${other.layer} has no counterpart`);
+    }
+    this.count('planes', ours.planes.length);
   }
 
   /** Rings one to one within 10 µm; cutouts as one region (B17). Without Edge.Cuts, the reference's box is not compared. */

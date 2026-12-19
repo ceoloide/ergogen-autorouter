@@ -35,19 +35,25 @@ describe('bench kicad-export', () => {
     const entries = [
       ['same', 'required-goal'],
       ['kicad10', 'required-goal'],
+      ['plane', 'required-goal'],
       ['moved', 'ergogen-corpus'],
       ['zone', 'ergogen-corpus'],
+      ['no-net', 'ergogen-corpus'],
     ].map(([board_id, priority]) => ({ board_id, priority }));
     compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: entries }));
     const reference = kicadPcbToDsn(pcb());
     board('same', { 'unrouted.kicad_pcb': pcb(), 'unrouted.dsn': reference });
     board('kicad10', { 'unrouted.kicad_pcb': pcb(), 'unrouted.kicad10.kicad_pcb': pcb(), 'unrouted.dsn': asKicad10(reference) });
     board('moved', { 'unrouted.kicad_pcb': pcb('0.01'), 'unrouted.dsn': reference });
-    board('zone', { 'unrouted.kicad_pcb': pcb('0', '(zone (net "A") (layer "B.Cu") (polygon (pts (xy 1 1) (xy 39 1) (xy 39 39))))'), 'unrouted.dsn': reference });
+    // The reference's plane is 20 µm wider than the zone.
+    const zone = (x: string): string => `(zone (net "A") (layer "B.Cu") (polygon (pts (xy 1 1) (xy ${x} 1) (xy ${x} 39))))`;
+    board('plane', { 'unrouted.kicad_pcb': pcb('0', zone('39')), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39'))) });
+    board('zone', { 'unrouted.kicad_pcb': pcb('0', zone('39')), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39.02'))) });
+    board('no-net', { 'unrouted.kicad_pcb': pcb('0', '(zone (layer "B.Cu") (polygon (pts (xy 1 1) (xy 39 1) (xy 39 39))))'), 'unrouted.dsn': reference });
   });
   afterAll(() => compiled.remove());
 
-  it('passes the boards whose export matches the reference, KiCad 10 holes included', () => {
+  it('passes the boards whose export matches the reference, KiCad 10 holes and planes included', () => {
     const { status, stdout } = bench('--ergogen-set', 'required');
     expect(stdout).toBe(
       [
@@ -57,21 +63,27 @@ describe('bench kicad-export', () => {
         'PASSED kicad10 (committed)',
         '  unrouted: 1, the reference 1',
         '  pre-existing: none, the reference none',
-        'passed: 2 of 2 boards',
+        'PASSED plane (committed)',
+        '  unrouted: 1, the reference 1',
+        '  pre-existing: none, the reference none',
+        'passed: 3 of 3 boards',
         'bench kicad-export: gate met',
         '',
       ].join('\n'),
     );
     expect(status).toBe(0);
     const summary = JSON.parse(compiled.read('bench-out/kicad-export.json')) as { gateMet: boolean; passed: number };
-    expect(summary).toMatchObject({ gateMet: true, passed: 2 });
+    expect(summary).toMatchObject({ gateMet: true, passed: 3 });
   });
 
-  it('fails a board whose pad moved, and one with a zone', () => {
+  it('fails a board whose pad moved, one whose plane differs by more than 10 µm, and one with a zone it cannot export', () => {
     const { status, stdout } = bench('--ergogen-set', 'secondary');
     expect(stdout).toContain('FAILED moved (committed): pads: pad "1" of "U1" at (20.0097, 19.9974) mm has no counterpart of the same net and copper\n');
-    expect(stdout).toContain('FAILED zone (committed): kicad-zone-unsupported: the zone of net "A" on B.Cu of the board cannot be exported\n');
-    expect(stdout).toContain('passed: 0 of 2 boards\nbench kicad-export: gate MISSED\n');
+    expect(stdout).toContain(
+      'FAILED zone (committed): planes: the plane of net A on B.Cu has no counterpart of the same area\n  planes: the reference\'s plane of net A on B.Cu has no counterpart\n',
+    );
+    expect(stdout).toContain('FAILED no-net (committed): kicad-zone-unsupported: the zone on B.Cu of the board has no net and cannot be exported\n');
+    expect(stdout).toContain('passed: 0 of 3 boards\nbench kicad-export: gate MISSED\n');
     expect(status).toBe(1);
   });
 
