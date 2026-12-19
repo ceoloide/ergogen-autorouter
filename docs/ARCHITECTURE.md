@@ -59,7 +59,7 @@ These items differ from the brief and change the design or the gates:
 
 ### 3.1 Modules and directories
 
-Dependencies run one way: {`geom`, `dsn`} ← `model` ← {`ses`, `verify`, `router`} ← `index` ← {`worker`, `cli`}.
+Dependencies run one way: {`geom`, `dsn`} ← `model` ← {`ses`, `verify`, `router`} ← `index` ← {`worker`, `cli`}. `kicad` may import `geom`, `dsn`, `model` and `ses`; only `cli` imports it, and nothing in the core does.
 
 ```
 src/
@@ -71,7 +71,8 @@ src/
   verify/         connectivity, clearance, report
   router/         lattice, profiles, access, A*, negotiation, planes, cleanup, PRNG, clock
   worker/         protocol types, worker entry, main-thread client
-  cli/            Node only: route / verify / bench commands
+  kicad/          KiCad S-expression reader, .kicad_pcb → DSN export, SES → .kicad_pcb import, .kicad_dru lowering, the ./kicad entry
+  cli/            Node only: route / verify / kicad / bench commands
 scripts/
   check-dist.mjs  build-time check of the emitted files (Node, outside src/)
 test/
@@ -83,7 +84,7 @@ bench/
 - **Core vs CLI.** `tsconfig.core.json` extends the base with `"types": []`, `"include": ["src/**/*.ts"]` and `"exclude": ["src/cli/**"]`. The `include` must be restated: the base also includes `test/` and `vitest.config.ts` (`tsconfig.json:17`), which need Node types. `pnpm typecheck` runs the core project and the base project, so a Node import or Node global in core is a compile error.
 - **Build check.** `pnpm build` runs `tsc -p tsconfig.build.json`, then `scripts/check-dist.mjs`. The script fails if any import specifier in `dist/` outside `dist/cli/` is not relative or reaches into `dist/cli/`, or if a declared export lacks its `.js` or `.d.ts`. With zero runtime dependencies and no Node types in core, that is browser safety. A bundler would add a dev dependency for no further guarantee.
 - **Verifier independence.** `verify/` shares only `geom/` and `model/` with the router and never reads router maps.
-- **KiCad seam.** Phase 2 adds `src/kicad/` with two pure functions, `kicadPcbToDsn(text)` and `applySesToKicadPcb(pcbText, sesText)`. They compose with the text API. No directory or stub exists before then.
+- **KiCad seam.** `src/kicad/` (M7) holds pure text-to-text functions, chiefly `kicadPcbToDsn(text)` and `applySesToKicadPcb(pcbText, sesText, options)`. They compose with the text API and are published as the `./kicad` entry (§3.6).
 
 ### 3.2 DSN/SES dialect and data model
 
@@ -414,10 +415,18 @@ verifyDsn(dsn: string, options?: RuleOptions): VerifyReport
 parseDsn(dsn: string): { document?: DsnDocument; diagnostics: Diagnostic[] }
 createWorkerClient(worker: Worker): AutorouterClient      // added with the worker in S12
 
+interface NetClassRule {        // µm (M7)
+  width?: number
+  clearance?: number
+  via?: { diameter: number; drill: number }   // a through via, padstack `Via[0-<n-1>]_<diameter>:<drill>_um`
+}
 interface RuleOptions {
   edgeClearance?: number        // µm; default: class clearance
   holeClearance?: number        // µm; default: class clearance
   minNeckWidth?: number         // µm; default: min(100, class width)
+  allNetClasses?: NetClassRule  // M7: every class, and copper without a net
+  netClasses?: Readonly<Record<string, NetClassRule>>   // M7: by DSN class name; wins field by field
+  minimums?: { width?: number; clearance?: number; viaDiameter?: number; viaDrill?: number }   // M7: floors
 }
 interface AutorouteOptions extends RuleOptions {
   seed?: number                 // default 1
@@ -425,6 +434,7 @@ interface AutorouteOptions extends RuleOptions {
   effortLimit?: number          // deterministic stop (node expansions)
   timeLimitMs?: number          // non-deterministic stop; flagged in the result
   maxLatticeNodes?: number      // default 24e6
+  layerDirections?: Readonly<Record<string, 'horizontal' | 'vertical'>>   // M7: preferred axis per layer name; cost only
   signal?: AbortSignal
   onProgress?: (p: RouteProgress) => void
 }
@@ -438,7 +448,8 @@ interface AutorouteResult {
 }
 ```
 
-- **One rule set.** The router and both verify functions take the same `RuleOptions`.
+- **One rule set.** The router and both verify functions take the same `RuleOptions`. The M7 fields rewrite the `Board` once, in `loadBoard(dsn, options)`, so every reader of class rules sees them; with none of them set the `Board` is the same object and every Phase 1 result is byte-identical. `minimums.width` also floors `minNeckWidth` in `resolveRules`.
+- **Layer directions.** `layerDirections` adds an integer surcharge to the base cost of a lattice move across the preferred axis. It never changes legality, the verifier ignores it, and without it the search is unchanged.
 - **Determinism.** The result is a pure function of (DSN text, options, library version) whenever `stoppedBy` is not `time`. Progress cadence and yielding never affect results.
 - **Cancellation.** The loop yields on a time slice and checks `signal` at each yield. Abort rejects with a `DOMException` named `AbortError`.
 - **Errors.** `DsnParseError` and `UnsupportedBoardError` carry diagnostics.
@@ -454,6 +465,31 @@ type Response = { v: 1; type: 'progress'; id: string; progress: RouteProgress }
 ```
 
 One job runs at a time; a second `route` while busy returns a `BusyError`. S12 adds a `./worker` export for `new Worker(new URL(…), { type: 'module' })`.
+
+KiCad entry (M7), `@ceoloide/ergogen-autorouter/kicad`; the runtime names of `"."` are unchanged:
+
+```ts
+kicadPcbToDsn(pcbText: string): string                                             // throws KicadPcbError
+convertKicadPcb(pcbText: string): { dsn?: string; diagnostics: Diagnostic[] }      // dsn absent iff an error
+applySesToKicadPcb(pcbText: string, sesText: string, options?: RuleOptions): string
+kicadDruToRuleOptions(druText: string): { options?: RuleOptions; outcomes: DruOutcome[]; diagnostics: Diagnostic[] }
+mergeRuleOptions(...layers: readonly (RuleOptions | undefined)[]): RuleOptions     // later layer wins, leaf by leaf
+const KICAD_DEFAULT_RULES: RuleOptions      // { edgeClearance: 500, holeClearance: 250 }: KiCad 10 without a project
+class KicadPcbError extends Error { readonly diagnostics: readonly Diagnostic[] }
+interface DruOutcome { rule: string; constraint: string; outcome: 'applied' | 'partial' | 'not-enforced' | 'input-only' | 'ignored'; approximated: boolean }
+```
+
+```
+pcbText ─parseKicadPcb→ KicadPcb ─exportKicadPcb→ DsnDocument ─writeDsn→ dsnText ─autoroute(rules)→ sesText
+pcbText + sesText + rules ─applySesToKicadPcb→ pcbText[0..k) + new tracks + pcbText[k..)
+rules = mergeRuleOptions(KICAD_DEFAULT_RULES, kicadDruToRuleOptions(druText).options, caller's rules)
+```
+
+- **Versions.** `(version …)` from `20240108` (KiCad 8) to `20260206` (KiCad 10) is read; older is `kicad-version-unsupported`, below `20260206` adds one `kicad-legacy-version` warning, newer one `kicad-version-untested` warning. Both net dialects are read, by code through a net table and by name. KiCad 10.0.9 is the only verified consumer.
+- **Export.** One class `kicad_default` with KiCad's project-less defaults (200 / 200 µm, `smd_smd` 50 µm, via 0.6 / 0.3 mm). Edge.Cuts loops nest into boundary rings and `signal` keepout cutouts; no Edge.Cuts gives no boundary and a `kicad-outline-missing` warning. Unplated holes keep their drill size, since `KICAD_DEFAULT_RULES.holeClearance` supplies KiCad's enlargement. An unplated pad with copper beyond its hole is a net-less pin. A connected group of tracks and vias that touches pads of exactly one net takes that net, as KiCad 10 does on load, with one `kicad-track-net-from-pad` warning (decision D12 of the M7 plan). Net zones are planes, rule areas keepouts or via keepouts, up to 4 copper layers. Every other construct is an error diagnostic, never dropped.
+- **Import.** Append-only: the output is the input with one block of `(segment …)` and `(via …)` inserted before the root's closing parenthesis, in the file's net dialect, without `uuid`. The SES's protected items must equal the board's wiring as multisets of two-point segments and vias, else `ses-not-for-board`. Zones are not refilled.
+- **Design rules.** `.kicad_dru` rules lower globally through one table, largest `min` per target: `clearance` → `minimums.clearance`, `track_width` → `minimums.width`, `via_diameter` → `minimums.viaDiameter`, `hole_size` of vias → `minimums.viaDrill`, `edge_clearance` → `edgeClearance`, `hole_clearance` of unplated holes → `holeClearance`. Every constraint gets an outcome; `partial` and `not-enforced` each add a `dru-not-enforced` warning.
+- **Not enforced.** Clearance to the hole of a pad that has copper, plated or not: the model holds no pad drill (§3.5). KiCad DRC checks it.
 
 ### 3.7 PCBench classification
 
@@ -521,7 +557,7 @@ Per-board time budget is the catalog's `timeout_budget` for its tier (A 10 min, 
 | R5 | KiCad rejects or misreads our SES | The writer copies the reference dialect; router ends are anchored inside copper; the external check imports every Corney result. |
 | R6 | Cross-engine float drift | Only exactly-rounded operations; a purity test bans the rest. |
 | R7 | `noUncheckedIndexedAccess` noise in hot loops | Confine typed-array kernels to `router/` and `geom/` behind one accessor idiom; no suppressions. |
-| R8 | Clean-room contamination by tooling | The bench takes `PCBENCH_DIR` pointing at the fixtures directory, never walks upward, and never opens a `.kicad_pcb`. |
+| R8 | Clean-room contamination by tooling | The bench takes `PCBENCH_DIR` pointing at the fixtures directory and never walks upward. Since M7 it opens `.kicad_pcb` and `.kicad_dru` corpus files as black-box inputs; fixtures in this repository stay hand-written. |
 | R9 | Fixture licensing | See O5. |
 | R10 | The census numbers come from a prototype outside the repo, and most predate the skeleton form of the legality rule | The in-repo census (S09) is the authority; M1 states the expected values so a disagreement is visible. The skeleton form only adds legal nodes, so access cannot get worse. |
 | R11 | Access is necessary, not sufficient: `retroreflectors_CONGFLOCK` has entries for all four pads but has not been routed end to end | M5 measures it. If it stays unrouted it goes to the R2 ledger. |
@@ -550,7 +586,7 @@ Corney sits at M3, ahead of Tiers B to D. It needs a strict subset of features (
 | M4 | Planes, more than two routable layers | Tier A 598 of 598. Canary B and C reported, not gated. |
 | M5 | Tier B | 281 of 281 Tier B parity boards clean, less any ledgered with operator approval (none expected). R1 gate evaluated here. |
 | M6 | Tiers C and D, **Phase 1 gate** | 87 of 87 and 30 of 30, so the whole parity set; canary 86 of 86 follows. Corney re-verified. API frozen. |
-| M7 | KiCad 10 I/O | Re-plan at entry. Round-trip of both Corney boards through our own export and import passes KiCad 10 DRC. |
+| M7 | KiCad 10 I/O | Re-planned at entry as T26a–T26k. Round-trip of both Corney boards, as committed and as saved by KiCad 10, through our own export and import passes KiCad 10.0.9 DRC with 0 unconnected, 0 new violations and every pre-existing track unchanged; `bench kicad-export` 9 of 9 in both variants; Phase 1 unchanged. Met. |
 | M8 | Deferred features | Re-plan at entry. More than 4 layers, then Tier S, then diff pairs, length matching, creepage, blind/buried vias. |
 
 **M0 exit criteria.**
@@ -685,7 +721,7 @@ Each slice must pass `pnpm typecheck && pnpm test && pnpm build`, use no `any`, 
 - Out of scope: Tier S; more than 4 layers.
 - Verify: M6 exit via `bench route --set parity` plus both Corney boards.
 
-**S17 kicad10-io** — Depends on: S16 — re-plan at entry against the public KiCad 10 format specification.
+**S17 kicad10-io** — Depends on: S16 — re-planned at entry against the public KiCad 10 format specification as T26a–T26k; done (§3.6).
 
 **S18 deferred-features** — Depends on: S17 — re-plan at entry.
 
