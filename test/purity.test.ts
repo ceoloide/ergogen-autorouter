@@ -24,6 +24,7 @@ const MAY_IMPORT: Readonly<Record<string, readonly string[]>> = {
   router: ['geom', 'dsn', 'model'],
   index: ['geom', 'dsn', 'model', 'ses', 'verify', 'router', 'worker'],
   worker: ['index'],
+  kicad: ['geom', 'dsn', 'model', 'ses'],
 };
 
 /** `src/geom/point.ts` is in `geom`, `src/api.ts` in `index`; null outside `src/`. */
@@ -178,17 +179,18 @@ describe('purity scanner', () => {
   });
 
   // Rows import columns, in the order of `modules`; `x` is allowed. Restates MAY_IMPORT on purpose.
-  const modules = ['geom', 'dsn', 'model', 'ses', 'verify', 'router', 'index', 'worker', 'cli'];
+  const modules = ['geom', 'dsn', 'model', 'ses', 'verify', 'router', 'index', 'worker', 'kicad', 'cli'];
   const matrix: Readonly<Record<string, string>> = {
-    geom: 'x........',
-    dsn: '.x.......',
-    model: 'xxx......',
-    ses: 'xxxx.....',
-    verify: 'xxx.x....',
-    router: 'xxx..x...',
-    index: 'xxxxxxxx.',
-    worker: '......xx.',
-    cli: 'xxxxxxxxx',
+    geom: 'x.........',
+    dsn: '.x........',
+    model: 'xxx.......',
+    ses: 'xxxx......',
+    verify: 'xxx.x.....',
+    router: 'xxx..x....',
+    index: 'xxxxxxxx..',
+    worker: '......xx..',
+    kicad: 'xxxx....x.',
+    cli: 'xxxxxxxxxx',
   };
   const cases = modules.flatMap((from) =>
     modules.map((to, column) => ({ from, to, allowed: matrix[from]?.[column] === 'x' })),
