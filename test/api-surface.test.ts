@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import * as root from '../src/index.js';
+import * as kicad from '../src/kicad/index.js';
+import type { DruOutcome } from '../src/kicad/index.js';
 import type {
   AutorouteOptions,
   AutorouteResult,
@@ -44,11 +46,24 @@ describe('runtime exports', () => {
     expect(Object.keys(await import('../src/worker/entry.js'))).toEqual([]);
   });
 
-  it('the package exports these two entry points, built from the modules above', () => {
+  it('"./kicad" exports exactly these names', () => {
+    expect(Object.keys(kicad).sort()).toEqual([
+      'KICAD_DEFAULT_RULES',
+      'KicadPcbError',
+      'applySesToKicadPcb',
+      'convertKicadPcb',
+      'kicadDruToRuleOptions',
+      'kicadPcbToDsn',
+      'mergeRuleOptions',
+    ]);
+  });
+
+  it('the package exports these three entry points, built from the modules above', () => {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { exports: object };
     expect(manifest.exports).toEqual({
       '.': { types: './dist/index.d.ts', import: './dist/index.js' },
       './worker': { types: './dist/worker/entry.d.ts', import: './dist/worker/entry.js' },
+      './kicad': { types: './dist/kicad/index.d.ts', import: './dist/kicad/index.js' },
     });
   });
 });
@@ -145,5 +160,35 @@ describe('types of ARCHITECTURE §3.6', () => {
     expectTypeOf<InstanceType<typeof root.UnsupportedBoardError>>().toExtend<Error & { readonly diagnostics: readonly Diagnostic[] }>();
     expectTypeOf<InstanceType<typeof root.BusyError>>().toExtend<Error>();
     expectTypeOf(root.VERSION).toBeString();
+  });
+});
+
+// The surface of M7: "./kicad", whose rule options are those of ".".
+interface SpecDruOutcome {
+  readonly rule: string;
+  readonly constraint: string;
+  readonly outcome: 'applied' | 'partial' | 'not-enforced' | 'input-only' | 'ignored';
+  readonly approximated: boolean;
+}
+
+describe('types of "./kicad"', () => {
+  it('the functions have the signatures of M7', () => {
+    expectTypeOf(kicad.kicadPcbToDsn).toEqualTypeOf<(pcbText: string) => string>();
+    expectTypeOf(kicad.convertKicadPcb).toEqualTypeOf<(pcbText: string) => { dsn?: string; diagnostics: Diagnostic[] }>();
+    expectTypeOf(kicad.applySesToKicadPcb).toEqualTypeOf<(pcbText: string, sesText: string, options?: RuleOptions) => string>();
+    expectTypeOf(kicad.kicadDruToRuleOptions).toEqualTypeOf<
+      (druText: string) => { options?: RuleOptions; outcomes: DruOutcome[]; diagnostics: Diagnostic[] }
+    >();
+    expectTypeOf(kicad.mergeRuleOptions).toEqualTypeOf<(...layers: readonly (RuleOptions | undefined)[]) => RuleOptions>();
+    expectTypeOf(kicad.KICAD_DEFAULT_RULES).toEqualTypeOf<RuleOptions>();
+  });
+
+  it('a DRU outcome has the shape of M7, and KicadPcbError carries diagnostics', () => {
+    expectTypeOf<SpecDruOutcome>().toEqualTypeOf<DruOutcome>();
+    expectTypeOf<InstanceType<typeof kicad.KicadPcbError>>().toExtend<Error & { readonly diagnostics: readonly Diagnostic[] }>();
+  });
+
+  it('KiCad\'s default rules are the edge and hole clearances of a board without a project', () => {
+    expect(kicad.KICAD_DEFAULT_RULES).toEqual({ edgeClearance: 500, holeClearance: 250 });
   });
 });

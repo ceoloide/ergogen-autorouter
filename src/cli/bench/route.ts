@@ -176,7 +176,7 @@ export function selectErgogenBoards(args: BenchArgs): { root: string; ids: strin
 }
 
 /** The `rule_profile` of a `board.json`, which not every board has. */
-function profileOf(board: unknown): Selected['rules'] {
+export function profileOf(board: unknown): Selected['rules'] {
   if (typeof board !== 'object' || board === null || !('rule_profile' in board)) return {};
   const profile = objectAt(board, 'rule_profile');
   return { edgeClearance: numberAt(profile, 'edge_clearance_um'), holeClearance: numberAt(profile, 'hole_clearance_um') };

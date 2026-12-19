@@ -7,8 +7,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/check-dist.mjs', import.meta.url));
 
+// Like the package's own: the root, and a subpath entry that imports the root's modules.
 const MANIFEST = {
-  exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+  exports: {
+    '.': { types: './dist/index.d.ts', import: './dist/index.js' },
+    './kicad': { types: './dist/kicad/index.d.ts', import: './dist/kicad/index.js' },
+  },
   bin: { tool: './dist/cli/main.js' },
 };
 
@@ -18,6 +22,8 @@ const CLEAN: Readonly<Record<string, string>> = {
   'dist/index.d.ts': "export { a } from './geom/a.js';\n",
   'dist/geom/a.js': 'export const a = 1;\n',
   'dist/geom/a.d.ts': 'export declare const a = 1;\n',
+  'dist/kicad/index.js': "export { a } from '../geom/a.js';\n",
+  'dist/kicad/index.d.ts': "export { a } from '../geom/a.js';\n",
   'dist/cli/main.js': "import 'node:fs';\nimport '../index.js';\nimport './args.js';\n",
   'dist/cli/main.d.ts': 'export {};\n',
 };
@@ -68,6 +74,7 @@ describe('check-dist', () => {
     ['absolute path', 'dist/geom/a.js', "import '/lib/a.js';\n", '/lib/a.js'],
     ['declaration import', 'dist/geom/a.d.ts', "import type { Stats } from 'node:fs';\n", 'node:fs'],
     ['declaration import type', 'dist/geom/a.d.ts', "export type S = import('node:fs').Stats;\n", 'node:fs'],
+    ['import in a subpath entry', 'dist/kicad/index.js', "import { readFileSync } from 'node:fs';\n", 'node:fs'],
   ])('rejects a non-relative specifier outside cli/: %s', (_form, file, text, specifier) => {
     expect(check({ [file]: text })).toEqual({
       status: 1,
@@ -79,6 +86,7 @@ describe('check-dist', () => {
     ['dist/index.js', './cli/main.js'],
     ['dist/geom/a.js', '../cli/main.js'],
     ['dist/geom/a.d.ts', './../cli/main.js'],
+    ['dist/kicad/index.js', '../cli/main.js'],
   ])('rejects a relative import that reaches into cli/: %s', (file, specifier) => {
     expect(check({ [file]: `export * from '${specifier}';\n` })).toEqual({
       status: 1,
@@ -89,6 +97,8 @@ describe('check-dist', () => {
   it.each([
     ['exports', 'dist/index.js'],
     ['exports', 'dist/index.d.ts'],
+    ['exports', 'dist/kicad/index.js'],
+    ['exports', 'dist/kicad/index.d.ts'],
     ['bin', 'dist/cli/main.js'],
     ['bin', 'dist/cli/main.d.ts'],
   ])('rejects a missing %s target: %s', (field, file) => {

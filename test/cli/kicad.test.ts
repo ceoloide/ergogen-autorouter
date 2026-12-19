@@ -1,0 +1,261 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { type AutorouteOptions, type RuleOptions, autoroute } from '../../src/index.js';
+import { KICAD_DEFAULT_RULES, applySesToKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '../../src/kicad/index.js';
+import { board } from '../kicad/import/helpers.js';
+import { CompiledPackage } from './compile.js';
+
+// The board of the import tests: nets A, B and C to route, A from F.Cu to B.Cu through a via.
+const PCB = board('names');
+const CODES_PCB = board('codes');
+const NO_OUTLINE = PCB.replace(/\t\(gr_rect[\s\S]*?\(layer "Edge.Cuts"\)\n\t\)\n/, '');
+const ZONE = PCB.replace(/\)\s*$/, '\t(zone (layer "B.Cu") (polygon (pts (xy 1 1) (xy 29 1) (xy 29 19))))\n)\n');
+
+const DRU = '(version 1)\n(rule "Via size" (constraint via_diameter (min 0.7mm)))\n(rule "Hole to copper" (constraint hole_clearance (min 0.3mm)))\n';
+const DRU_RULES = kicadDruToRuleOptions(DRU).options;
+
+/** What `kicad route` must write: export, `autoroute` and apply, all with the same rules. */
+async function routed(pcb: string, rules: RuleOptions, options: AutorouteOptions = {}): Promise<string> {
+  const { ses } = await autoroute(kicadPcbToDsn(pcb), { ...rules, ...options });
+  return applySesToKicadPcb(pcb, ses, rules);
+}
+
+let compiled: CompiledPackage;
+
+beforeAll(() => {
+  compiled = new CompiledPackage();
+  compiled.write('board.kicad_pcb', PCB);
+  compiled.write('codes.kicad_pcb', CODES_PCB);
+  compiled.write('no-outline.kicad_pcb', NO_OUTLINE);
+  compiled.write('zone.kicad_pcb', ZONE);
+  compiled.write('rules.kicad_dru', DRU);
+  compiled.write('bad.kicad_dru', '(version 1)\n(rule "Open"');
+  compiled.write('via-800.json', JSON.stringify({ minimums: { viaDiameter: 800 } }));
+  compiled.write('class-via.json', JSON.stringify({ allNetClasses: { via: { diameter: 800, drill: 400 } } }));
+});
+
+afterAll(() => {
+  compiled.remove();
+});
+
+describe('kicad export', { timeout: 30_000 }, () => {
+  it('writes the DSN of kicadPcbToDsn and prints the warnings', () => {
+    expect(compiled.run(['kicad', 'export', 'board.kicad_pcb', '-o', 'board.dsn'])).toEqual({ status: 0, stdout: '', stderr: '' });
+    expect(compiled.read('board.dsn')).toBe(kicadPcbToDsn(PCB));
+    const { status, stderr } = compiled.run(['kicad', 'export', 'no-outline.kicad_pcb', '-o', 'no-outline.dsn']);
+    expect(status).toBe(0);
+    expect(stderr).toMatch(/^warning kicad-outline-missing: /);
+    expect(compiled.read('no-outline.dsn')).toBe(kicadPcbToDsn(NO_OUTLINE));
+  });
+
+  it('prints the errors and exits with 2, without a DSN, for a board it cannot export', () => {
+    const { status, stdout, stderr } = compiled.run(['kicad', 'export', 'zone.kicad_pcb', '-o', 'zone.dsn']);
+    expect({ status, stdout }).toEqual({ status: 2, stdout: '' });
+    expect(stderr).toMatch(/^error kicad-zone-unsupported: /m);
+    expect(() => compiled.read('zone.dsn')).toThrow('ENOENT');
+  });
+});
+
+describe('kicad route', { timeout: 30_000 }, () => {
+  it('equals export, autoroute and apply with KiCad\'s defaults, and exits like route', async () => {
+    const { status, stdout, stderr } = compiled.run(['kicad', 'route', 'board.kicad_pcb', '-o', 'routed.kicad_pcb']);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: '' });
+    expect(stdout).toMatch(/^complete, stopped by: converged\nunrouted connections: 0\nexpanded nodes: \d+\n$/);
+    expect(compiled.read('routed.kicad_pcb')).toBe(await routed(PCB, KICAD_DEFAULT_RULES));
+    // The board with a net table gets its tracks with net codes.
+    expect(compiled.run(['kicad', 'route', 'codes.kicad_pcb', '-o', 'codes.routed.kicad_pcb']).status).toBe(0);
+    expect(compiled.read('codes.routed.kicad_pcb')).toBe(await routed(CODES_PCB, KICAD_DEFAULT_RULES));
+  });
+
+  it.each([
+    ['the .kicad_dru over KiCad\'s defaults', ['--dru', 'rules.kicad_dru'], mergeRuleOptions(KICAD_DEFAULT_RULES, DRU_RULES), '0.7'],
+    ['--rules over the .kicad_dru', ['--dru', 'rules.kicad_dru', '--rules', 'via-800.json'], mergeRuleOptions(KICAD_DEFAULT_RULES, DRU_RULES, { minimums: { viaDiameter: 800 } }), '0.8'],
+    [
+      'the rule flags over --rules',
+      ['--dru', 'rules.kicad_dru', '--rules', 'via-800.json', '--edge-clearance', '300', '--hole-clearance', '260'],
+      { edgeClearance: 300, holeClearance: 260, minimums: { viaDiameter: 800 } },
+      '0.8',
+    ],
+  ])('layers %s', async (_case, flags, rules, viaSize) => {
+    const { status, stderr } = compiled.run(['kicad', 'route', 'board.kicad_pcb', '-o', 'layered.kicad_pcb', ...flags]);
+    expect(status).toBe(0);
+    expect(stderr).toContain('warning dru-not-enforced: 3:');
+    const written = compiled.read('layered.kicad_pcb');
+    expect(written).toBe(await routed(PCB, rules));
+    expect(written).toContain(`(size ${viaSize}) (drill 0.3)`);
+  });
+
+  it('takes the flags of route and prints the result as JSON with --json', async () => {
+    const { status, stdout } = compiled.run(['kicad', 'route', 'board.kicad_pcb', '-o', 'json.kicad_pcb', '--seed', '3', '--layer-direction', 'F.Cu=horizontal', '--json']);
+    expect(status).toBe(0);
+    const options = { seed: 3, layerDirections: { 'F.Cu': 'horizontal' } } as const;
+    const { ses, ...result } = await autoroute(kicadPcbToDsn(PCB), { ...KICAD_DEFAULT_RULES, ...options });
+    expect(JSON.parse(stdout)).toEqual(result);
+    expect(compiled.read('json.kicad_pcb')).toBe(applySesToKicadPcb(PCB, ses, KICAD_DEFAULT_RULES));
+  });
+
+  it('writes what it has and exits with 1 when a connection is missing', () => {
+    // Nothing on a 30 × 20 mm board is 20 mm away from its edge.
+    const { status, stdout } = compiled.run(['kicad', 'route', 'board.kicad_pcb', '-o', 'partial.kicad_pcb', '--edge-clearance', '20000']);
+    expect(status).toBe(1);
+    expect(stdout).toContain('partial, stopped by: converged\nunrouted connections: 3\n');
+    expect(compiled.read('partial.kicad_pcb')).toBe(PCB);
+  });
+});
+
+describe('kicad apply', { timeout: 30_000 }, () => {
+  it('splices an SES routed with the same rules, which reach the board it is read against', async () => {
+    const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, { allNetClasses: { via: { diameter: 800, drill: 400 } } });
+    const { ses } = await autoroute(kicadPcbToDsn(PCB), rules);
+    compiled.write('class-via.ses', ses);
+    expect(compiled.run(['kicad', 'apply', 'board.kicad_pcb', 'class-via.ses', '-o', 'applied.kicad_pcb', '--rules', 'class-via.json'])).toEqual({
+      status: 0,
+      stdout: '',
+      stderr: '',
+    });
+    const applied = compiled.read('applied.kicad_pcb');
+    expect(applied).toBe(applySesToKicadPcb(PCB, ses, rules));
+    expect(applied).toContain('(size 0.8) (drill 0.4)');
+    // Without the class override, the board has no padstack for the vias of the SES.
+    const { status } = compiled.run(['kicad', 'apply', 'board.kicad_pcb', 'class-via.ses', '-o', 'unknown-via.kicad_pcb']);
+    expect(status).toBe(2);
+    expect(() => compiled.read('unknown-via.kicad_pcb')).toThrow('ENOENT');
+  });
+
+  it('refuses an SES that is not for the board, such as one applied to its own output', () => {
+    compiled.run(['kicad', 'export', 'board.kicad_pcb', '-o', 'apply.dsn']);
+    compiled.run(['route', 'apply.dsn', '-o', 'apply.ses', '--edge-clearance', '500', '--hole-clearance', '250']);
+    expect(compiled.run(['kicad', 'apply', 'board.kicad_pcb', 'apply.ses', '-o', 'once.kicad_pcb']).status).toBe(0);
+    const { status, stderr } = compiled.run(['kicad', 'apply', 'once.kicad_pcb', 'apply.ses', '-o', 'twice.kicad_pcb']);
+    expect(status).toBe(2);
+    expect(stderr).toContain('KicadPcbError: the protected items of the SES are not the tracks of the board');
+  });
+});
+
+describe('kicad dru', () => {
+  it('prints the outcome of every constraint and the options, the warnings on stderr', () => {
+    expect(compiled.run(['kicad', 'dru', 'rules.kicad_dru'])).toEqual({
+      status: 0,
+      stdout: [
+        'applied: via_diameter of rule "Via size"',
+        'partial: hole_clearance of rule "Hole to copper"',
+        'options: {"holeClearance":300,"minimums":{"viaDiameter":700}}',
+        '',
+      ].join('\n'),
+      stderr: 'warning dru-not-enforced: 3:24: rule "Hole to copper": hole_clearance to the holes of plated pads and vias is not checked\n',
+    });
+  });
+
+  it('prints the result of kicadDruToRuleOptions with --json', () => {
+    const { status, stdout } = compiled.run(['kicad', 'dru', 'rules.kicad_dru', '--json']);
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout)).toEqual(kicadDruToRuleOptions(DRU));
+  });
+
+  it('exits with 2 for a file that cannot be read, and so do route and apply with it', () => {
+    const { status, stderr } = compiled.run(['kicad', 'dru', 'bad.kicad_dru']);
+    expect(status).toBe(2);
+    expect(stderr).toMatch(/^error dru-syntax: /);
+    const routing = compiled.run(['kicad', 'route', 'board.kicad_pcb', '-o', 'bad-dru.kicad_pcb', '--dru', 'bad.kicad_dru']);
+    expect(routing.status).toBe(2);
+    expect(routing.stderr).toContain('Error: --dru bad.kicad_dru cannot be read');
+    expect(() => compiled.read('bad-dru.kicad_pcb')).toThrow('ENOENT');
+  });
+});
+
+describe('kicad usage', () => {
+  it.each([
+    ['no command', [], 'UsageError: kicad needs one of these commands: export, apply, route, dru'],
+    ['an unknown command', ['import'], 'UsageError: kicad needs one of these commands'],
+    ['export without -o', ['export', 'board.kicad_pcb'], 'UsageError: kicad export takes one .kicad_pcb file'],
+    ['apply without the SES', ['apply', 'board.kicad_pcb', '-o', 'x.kicad_pcb'], 'UsageError: kicad apply takes a .kicad_pcb file and an SES file'],
+    ['route with two boards', ['route', 'board.kicad_pcb', 'codes.kicad_pcb', '-o', 'x.kicad_pcb'], 'UsageError: kicad route takes one .kicad_pcb file'],
+    ['route with a flag of bench', ['route', 'board.kicad_pcb', '-o', 'x.kicad_pcb', '--repeat', '2'], 'UsageError'],
+    ['dru without a file', ['dru'], 'UsageError: kicad dru takes one .kicad_dru file'],
+  ])('exits with 2 for %s', (_case, args, message) => {
+    const { status, stdout, stderr } = compiled.run(['kicad', ...args]);
+    expect({ status, stdout }).toEqual({ status: 2, stdout: '' });
+    expect(stderr).toContain(message);
+  });
+
+  it('lists the four kicad commands and the two bench commands of KiCad', () => {
+    const { stderr } = compiled.run(['kicad']);
+    for (const command of ['kicad export <board.kicad_pcb>', 'kicad apply <board.kicad_pcb>', 'kicad route <board.kicad_pcb>', 'kicad dru <rules.kicad_dru>', 'bench kicad-export', 'bench kicad-roundtrip']) {
+      expect(stderr).toContain(`ergogen-autorouter ${command}`);
+    }
+  });
+});
+
+describe('bench kicad-roundtrip', { timeout: 60_000 }, () => {
+  const bench = (...args: string[]) => compiled.run(['bench', 'kicad-roundtrip', '--ergogen-bench-dir', 'ergogen', ...args]);
+
+  beforeAll(() => {
+    const boards = { good: PCB, codes: CODES_PCB, zone: ZONE };
+    compiled.write('ergogen/boards/catalog.json', JSON.stringify({
+      boards: [
+        { board_id: 'good', priority: 'required-goal' },
+        { board_id: 'codes', priority: 'required-goal' },
+        { board_id: 'zone', priority: 'ergogen-corpus' },
+      ],
+    }));
+    for (const [id, pcb] of Object.entries(boards)) compiled.write(`ergogen/boards/${id}/unrouted.kicad_pcb`, pcb);
+    compiled.write('ergogen/boards/good/board.json', JSON.stringify({ rule_profile: { edge_clearance_um: 500, hole_clearance_um: 280 } }));
+    compiled.write('ergogen/boards/good/board.kicad_dru', DRU);
+    compiled.write('ergogen/boards/codes/board.json', '{}');
+    compiled.write('ergogen/boards/zone/board.json', '{}');
+  });
+
+  it('passes boards whose round trip is complete, intact and the same in every run', async () => {
+    const { status, stdout } = bench('--ergogen-set', 'required', '--dru', '--repeat', '2');
+    const lines = stdout.split('\n');
+    expect(lines[0]).toBe('PASSED good (committed)');
+    // KiCad's defaults, then the rule profile, then the board's .kicad_dru.
+    expect(lines[1]).toBe('  rules: {"edgeClearance":500,"holeClearance":300,"minimums":{"viaDiameter":700}}, .kicad_dru: applied 1, partial 1');
+    expect(lines[2]).toBe('  warnings: dru-not-enforced 1');
+    expect(lines[3]).toMatch(/^ {2}routed: complete, 0 unrouted, 0 router-introduced; sha256 [0-9a-f]{64}$/);
+    expect(lines[4]).toBe('  pre-existing: none; after the round trip: none');
+    // Without board.kicad_dru or a rule profile, KiCad's defaults are the rules.
+    expect(lines[5]).toBe('PASSED codes (committed)');
+    expect(lines[6]).toBe('  rules: {"edgeClearance":500,"holeClearance":250}');
+    expect(lines.slice(-3)).toEqual(['passed: 2 of 2 boards (2 runs each)', 'bench kicad-roundtrip: gate met', '']);
+    expect(status).toBe(0);
+    const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, { edgeClearance: 500, holeClearance: 280 }, DRU_RULES);
+    const written = compiled.read('bench-out/kicad-roundtrip/good.committed.routed.kicad_pcb');
+    expect(written).toBe(await routed(PCB, rules));
+    expect(compiled.read('bench-out/kicad-roundtrip/repeat-2/good.committed.routed.kicad_pcb')).toBe(written);
+    const summary = JSON.parse(compiled.read('bench-out/kicad-roundtrip.json')) as { gateMet: boolean; passed: number; repeat: number };
+    expect(summary).toMatchObject({ gateMet: true, passed: 2, repeat: 2 });
+  });
+
+  it('puts the flags over the board\'s rules, and reads no .kicad_dru without --dru', () => {
+    const { status, stdout } = bench('--board', 'good', '--hole-clearance', '320');
+    expect(stdout).toContain('PASSED good (committed)\n  rules: {"edgeClearance":500,"holeClearance":320}\n  routed: ');
+    expect(status).toBe(0);
+  });
+
+  it('fails a partial routing, a board it cannot export and a missing variant, unless only reporting', () => {
+    const { status, stdout } = bench('--board', 'good', '--board', 'zone', '--variant', 'both', '--edge-clearance', '20000');
+    expect(stdout).toContain('FAILED good (committed): routing is partial, 3 unrouted\n');
+    expect(stdout).toMatch(/^FAILED good \(kicad10\): crash: .*ENOENT/m);
+    expect(stdout).toContain('FAILED zone (committed): crash: the zone on B.Cu of the board has no net and cannot be exported\n');
+    expect(stdout).toContain('passed: 0 of 4 boards (1 runs each)\nbench kicad-roundtrip: gate MISSED\n');
+    expect(status).toBe(1);
+    expect(() => compiled.read('bench-out/kicad-roundtrip/zone.committed.routed.kicad_pcb')).toThrow('ENOENT');
+
+    const reported = bench('--board', 'zone', '--report-only');
+    expect(reported.stdout).toContain('FAILED zone (committed): ');
+    expect(reported.stdout).toContain('passed: 0 of 1 boards, not gated (1 runs each)\nbench kicad-roundtrip: gate met\n');
+    expect(reported.status).toBe(0);
+  });
+
+  it.each([
+    ['a PCBench set', ['--set', 'tier-a'], 'kicad-roundtrip routes ergogen-bench boards: use --ergogen-set or --board, not --set'],
+    ['no boards', [], 'kicad-roundtrip needs one of --ergogen-set and --board'],
+    ['an unknown variant', ['--board', 'good', '--variant', 'kicad9'], '--variant must be committed, kicad10 or both, not "kicad9"'],
+    ['no run', ['--board', 'good', '--repeat', '0'], '--repeat must be at least 1'],
+    ['a bad length', ['--board', 'good', '--edge-clearance', '1mm'], '--edge-clearance must be a length in µm'],
+  ])('rejects %s', (_case, args, message) => {
+    const { status, stderr } = bench(...args);
+    expect(stderr).toContain(message);
+    expect(status).toBe(2);
+  });
+});
