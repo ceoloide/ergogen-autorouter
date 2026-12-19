@@ -45,6 +45,10 @@ export const parseCommand: BenchCommand = {
       const ofFile = runs.filter((run) => run.file === file);
       return `${file}: ${ofFile.filter(isBuilt).length} of ${ofFile.length} build a board without errors`;
     });
+    const roundTripFailures = runs.flatMap(({ board, file, result }) =>
+      result?.roundTrip === undefined || result.roundTrip === 'same' ? [] : [`ROUND TRIP FAILED ${board}/${file}: ${result.roundTrip}`],
+    );
+    const roundTrip = `write then reparse: ${runs.filter(({ result }) => result?.roundTrip === 'same').length} of ${runs.length} DSNs give back the same document`;
     const sum = (count: (result: ParseResult) => number): number => runs.reduce((total, { result }) => total + (result ? count(result) : 0), 0);
     const unresolved = sum(({ unresolvedPinRefs }) => unresolvedPinRefs);
     const pinRefs = `pin references: ${sum(({ pinRefs: all }) => all) - unresolved} resolved, ${unresolved} unresolved`;
@@ -65,10 +69,11 @@ export const parseCommand: BenchCommand = {
 
     const echoLines = echoes.map(({ line }) => line);
     return {
-      gateMet: failures.length === 0 && echoes.every(({ met }) => met),
-      lines: [...failures, ...built, pinRefs, ...echoLines, `normalisations on ${parityRuns.length} unrouted parity boards:`, ...normalisations.map((line) => `  ${line}`)],
+      gateMet: failures.length === 0 && echoes.every(({ met }) => met) && runs.every(({ result }) => result?.roundTrip === 'same'),
+      lines: [...failures, ...roundTripFailures, ...built, roundTrip, pinRefs, ...echoLines, `normalisations on ${parityRuns.length} unrouted parity boards:`, ...normalisations.map((line) => `  ${line}`)],
       summary: {
         built,
+        roundTrip,
         pinRefs,
         echoes: echoLines,
         normalisations,

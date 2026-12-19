@@ -11,6 +11,8 @@ const GOOD = dsn({ ...PARTS, network: '(net N (pins A-1 B-1))' });
 /** Pad B has no net but lies on a wire of net N, which is one `netless-pad-adopted`. */
 const NORMALISED = dsn({ ...PARTS, network: '(net N (pins A-1))', wiring: '(wire (path F 200 0 0 5000 0) (net N))' });
 const UNRESOLVED = dsn({ ...PARTS, network: '(net N (pins A-1 B-2))' });
+/** With `'` as the quote, a net name may hold a `"`, which `writeDsn` cannot write. */
+const UNWRITABLE = dsn({ ...PARTS, units: "(parser (string_quote ')) (resolution um 10) (unit um)", network: '(net N"1 (pins A-1 B-1))' });
 const wired = (count: number): string => dsn({ network: '(net N)', wiring: '(wire (path F 250.04 0 0 5000 0) (net N) (type route))\n'.repeat(count) });
 
 const board = (id: string, changes: Partial<ManifestBoard> = {}): ManifestBoard => ({
@@ -55,6 +57,7 @@ describe('bench parse', { timeout: 30_000 }, () => {
     expect(stdout.split('\n')).toEqual([
       'unrouted.dsn: 6 of 6 build a board without errors',
       'reference-routed.dsn: 3 of 3 build a board without errors',
+      'write then reparse: 9 of 9 DSNs give back the same document',
       'pin references: 12 resolved, 0 unresolved',
       'corney-island-wired: the SES echoes 204 protected wires, expected 204',
       'corney-island-wireless: the SES echoes 211 protected wires, expected 211',
@@ -80,6 +83,11 @@ describe('bench parse', { timeout: 30_000 }, () => {
   it.each<[string, () => void, string]>([
     ['a pin reference does not resolve', () => compiled.write('pcbench/a/unrouted.dsn', UNRESOLVED), 'FAILED a/unrouted.dsn: pin-ref-unresolved'],
     ['a DSN does not parse', () => compiled.write('pcbench/b/reference-routed.dsn', '(pcb'), 'FAILED b/reference-routed.dsn: '],
+    [
+      'writeDsn cannot write a DSN',
+      () => compiled.write('pcbench/a/unrouted.dsn', UNWRITABLE),
+      'ROUND TRIP FAILED a/unrouted.dsn: the name "N\\"1" cannot be written to a DSN file',
+    ],
     ['an echoed wire is missing', () => compiled.write('ergogen/boards/corney-island-wired/unrouted.dsn', wired(203)), 'echoes 203 protected wires, expected 204'],
     ['a required board is not in the catalog', () => compiled.write('ergogen/boards/catalog.json', '{"boards":[]}'), 'corney-island-wired: the SES echoes 0 protected wires'],
     ['a DSN is missing', () => compiled.write('ergogen/boards/catalog.json', '{"boards":[{"board_id":"gone"}]}'), 'FAILED gone/unrouted.dsn: ENOENT'],
