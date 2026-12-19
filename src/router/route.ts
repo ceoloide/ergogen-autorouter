@@ -1,11 +1,11 @@
 import type { Diagnostic } from '../dsn/diagnostics.js';
-import { type Point, dot, orient, sqDist } from '../geom/point.js';
-import { type Board, EMPTY_WIRING, type LayerId, type NetConnectivity, type NetId, type Wire, type Wiring } from '../model/board.js';
+import type { BBox } from '../geom/shapes.js';
+import { type Board, EMPTY_WIRING, type LayerId, type NetConnectivity, type NetId, type Wiring } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
 import { buildAccess } from './access.js';
 import { cleanupWiring } from './cleanup.js';
 import { type Clock, startClock } from './clock.js';
-import type { Axis, RouterContext } from './context.js';
+import { type Axis, type RouterContext, type SearchScratch, createSearchScratch } from './context.js';
 import { type Lattice, buildLattice, pitchFor } from './lattice.js';
 import { conflictsOf, crowdedPadsOf, negotiatedCost, pressureOf, recordConflict } from './negotiate.js';
 import { netOrder } from './net-order.js';
@@ -14,6 +14,7 @@ import { buildProfiles } from './profiles.js';
 import { type RoutedConnection, type RoutedNet, copperOf, toWiring } from './routed.js';
 import { type CostModel, searchPath } from './search.js';
 import { type StaticMaps, buildStaticMaps } from './static-maps.js';
+import { type Batch, type ConnectionCopper, REGION_FINENESS, appendBatch, batchWiring, buildSubLattice, netsInside, netsNear, ownersOf, unroutedClusters, withFrozen } from './sublattice.js';
 import { type Remainder, fixedEndpoints, growTree } from './tree.js';
 
 export interface RouteProgress {
@@ -68,6 +69,12 @@ export interface RouteSession {
    * If fixed copper blocks a connection even on the finest lattice, retries with long necks at the cut-off
    * pads, starting at the coarsest pitch that left the fewest blocked connections.
    * Keeps the attempt with the fewest missing connections after ripping any remaining conflicts.
+   * If the session may refine regions (see `SessionOptions.connectivityOf`) and connections are still missing then, they
+   * are routed again on the finest lattice that fits around them, cluster by cluster, with the copper of everything
+   * else fixed. Then, once for each cluster that still misses connections, they are routed with the copper of the other
+   * nets in its region lifted, and the nets that this crosses are routed again with them; that is kept if fewer
+   * connections are missing then. The lattice of the whole board is let go first. This may expand as many nodes again as
+   * `effortLimit`.
    * Rejects with a `DOMException` named `AbortError` if the signal is aborted.
    */
   run(hooks: RouteHooks): Promise<{ stoppedBy: StoppedBy; passes: number; expansions: number }>;
@@ -80,33 +87,60 @@ export interface RouteSession {
    * Throws `RangeError` for an item that does not exist.
    */
   drop(items: readonly { readonly kind: 'wire' | 'via'; readonly index: number }[]): number;
-  /** Of the lattice, in units. `run` can change it. */
+  /** The copper of each routed connection before `cleanupWiring`, by net id and then in the order of the connections. */
+  copper(): readonly ConnectionCopper[];
+  /** Of the lattice, in units, or of the finest lattice of a region that `run` refined. `run` can change it. */
   readonly pitch: number;
   readonly diagnostics: readonly Diagnostic[];
 }
 
+/** A part of the board to route on its own, and the lattice to start with there. */
+export interface Region {
+  readonly lattice: Lattice;
+  /** No lattice of the session reaches past it. */
+  readonly area: BBox;
+}
+
+export interface SessionOptions {
+  /** The preferred axis of some routable layers. */
+  readonly directions?: ReadonlyMap<LayerId, Axis>;
+  /**
+   * The connected components of every net on a board, with its wiring as input. With it, connections that are missing
+   * on a lattice coarser than the finest one are routed again in regions, as `run` describes.
+   */
+  readonly connectivityOf?: (board: Board) => readonly NetConnectivity[];
+  /** Routes in this region only. */
+  readonly region?: Region;
+}
+
 /**
- * Prepares to route the parts of each net that `connectivity` lists, with the preferred axes of `directions`. The maps
- * of the board are built when they are first needed. Throws `RangeError` if `maxLatticeNodes` is too small for the board.
+ * Prepares to route the parts of each net that `connectivity` lists, over the whole board or in a region. The maps of
+ * the board are built when they are first needed. Throws `RangeError` if `maxLatticeNodes` is too small for the board.
  */
 export function createRouteSession(
   board: Board,
   rules: Rules,
   connectivity: readonly NetConnectivity[],
   { seed, maxPasses, effortLimit, timeLimitMs, maxLatticeNodes }: RouteLimits,
-  directions: ReadonlyMap<LayerId, Axis> = new Map(),
+  { directions = new Map(), connectivityOf, region }: SessionOptions = {},
 ): RouteSession {
   const profiles = buildProfiles(board, rules);
-  let lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes });
+  const area = region?.area;
+  let lattice = region?.lattice ?? buildLattice(board, profiles, { k: 4, maxLatticeNodes });
   /** The pads that have long necks. */
   let longNecks: ReadonlySet<number> = new Set();
-  let maps: StaticMaps | undefined;
+  /** Built for the lattice, and kept as long as it is used. */
+  let lasting: { maps: StaticMaps; scratch: SearchScratch } | undefined;
   let prepared: RouterContext | undefined;
   const prepare = (): RouterContext => {
     if (prepared !== undefined) return prepared;
-    if (maps?.lattice !== lattice) maps = buildStaticMaps(board, rules, profiles, lattice);
+    if (lasting?.maps.lattice !== lattice) {
+      lasting = undefined; // The memory of another lattice can go before this one is built.
+      lasting = { maps: buildStaticMaps(board, rules, profiles, lattice), scratch: createSearchScratch(lattice) };
+    }
+    const { maps, scratch } = lasting;
     const access = buildAccess(board, rules, profiles, maps, longNecks);
-    prepared = { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access), directions };
+    prepared = { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access), scratch, directions };
     return prepared;
   };
 
@@ -130,7 +164,7 @@ export function createRouteSession(
   const finerLattice = (): Lattice | null => {
     if (lattice.k === 16) return null;
     const k = lattice.k === 2 ? 4 : lattice.k === 4 ? 8 : 16;
-    const finer = buildLattice(board, profiles, { k, maxLatticeNodes });
+    const finer = buildLattice(board, profiles, { k, maxLatticeNodes, area });
     return finer.pitch === pitchFor(profiles.finest, k) ? finer : null;
   };
   /** Goes on with another lattice and other long necks, and with these nets, which must be routed with them. */
@@ -161,11 +195,30 @@ export function createRouteSession(
   /** A via can connect several planes at once, so the number of connections that were made does not tell. */
   const countMissing = (): number => [...toRoute.values()].reduce((sum, { net, unrouted }) => sum + (routed.get(net)?.missing ?? unrouted), 0);
   let lastWiring = EMPTY_WIRING;
+  /** The copper of the whole board, then of each region, once the session has refined regions. Nothing is then routed. */
+  let batches: Batch[] | null = null;
+  /** Of the nets of `toRoute`, those that are fully connected after the regions were refined. */
+  let refinedRouted = 0;
+  let refinedPitch = Infinity;
+  const connectionCopper = (): ConnectionCopper[] => {
+    if (batches !== null) return batches.flat();
+    if (routed.size === 0) return [];
+    const context = prepare();
+    return [...routed.values()]
+      .sort((a, b) => a.net - b.net)
+      .flatMap(({ net, connections }) => connections.map((connection) => ({ net, wiring: copperOf(context, { net, connections: [connection] }) })));
+  };
+  /**
+   * Whether regions may be refined: when the session routes the whole board, can tell connectivity, and the finest
+   * lattice of the whole board has too many nodes.
+   */
+  const canRefine = (): boolean =>
+    connectivityOf !== undefined && region === undefined && buildLattice(board, profiles, { k: 16, maxLatticeNodes }).pitch !== pitchFor(profiles.finest, 16);
 
   const run = async ({ signal, onProgress }: RouteHooks): ReturnType<RouteSession['run']> => {
     const clock = startClock(signal);
     let [passes, expansions, conflicts] = [0, 0, 0];
-    const countRouted = (): number => [...routed.values()].filter(({ missing }) => missing === 0).length;
+    const countRouted = (): number => (batches !== null ? refinedRouted : [...routed.values()].filter(({ missing }) => missing === 0).length);
     const report = async (phase: RouteProgress['phase']): Promise<void> => {
       await clock.checkpoint();
       onProgress?.({ phase, pass: passes, netsTotal: toRoute.size, netsRouted: countRouted(), conflicts, expansions });
@@ -182,11 +235,16 @@ export function createRouteSession(
       while (!next.done) {
         const search = searchPath(context, { ...next.value, maxExpansions: effortLimit - expansions }, cost);
         let found: ReturnType<typeof search.next>;
-        do {
-          await clock.checkpoint();
-          if (isOver(clock, timeLimitMs)) return 'time';
-          found = search.next();
-        } while (!found.done);
+        try {
+          do {
+            await clock.checkpoint();
+            if (isOver(clock, timeLimitMs)) return 'time';
+            found = search.next();
+          } while (!found.done);
+        } finally {
+          // A search that was stopped, or whose run was aborted, gives the scratch back. One that ended is not changed.
+          search.return({ connection: null, expansions: 0 });
+        }
         const { connection } = found.value;
         expansions += found.value.expansions;
         if (connection !== null) connections.push(connection);
@@ -271,7 +329,7 @@ export function createRouteSession(
         if (best === null || countMissing() <= best.missing) best = { lattice, longNecks, nets: [...routed.values()], missing: countMissing() };
         if (outcome === 'coarsen') {
           if (passes >= maxPasses) return 'passes';
-          moveTo({ lattice: buildLattice(board, profiles, { k: 2, maxLatticeNodes }), longNecks }, []);
+          moveTo({ lattice: buildLattice(board, profiles, { k: 2, maxLatticeNodes, area }), longNecks }, []);
           continue;
         }
         // Wide wires that leave the pads of a row side by side can be too close on every lattice, where narrower ones
@@ -295,10 +353,104 @@ export function createRouteSession(
       }
     };
 
+    /** The nets of `toRoute` that miss connections on the board with this wiring. */
+    const unroutedOn = (derived: Board): NetConnectivity[] =>
+      (connectivityOf?.(derived) ?? []).filter(({ net, unrouted }) => unrouted > 0 && toRoute.has(net));
+    /**
+     * Routes the missing connections again on finer lattices, region by region, with all other copper fixed. The
+     * lattice of the whole board is let go first: then there is never more than one lattice at a time.
+     */
+    const refine = async (stoppedBy: StoppedBy): Promise<StoppedBy> => {
+      const coarsest = lattice.pitch;
+      const effortLeft = Math.floor(effortLimit * REGION_EFFORT_SHARE) + expansions;
+      /** The same array as `batches`. */
+      const kept: Batch[] = [connectionCopper()];
+      batches = kept;
+      [prepared, lasting] = [undefined, undefined];
+      routed.clear();
+      let frozen = batchWiring(board, kept);
+      let derived = withFrozen(board, frozen);
+      let outcome = stoppedBy;
+      // The finest lattice over a region that has fewer nodes than allowed, if it is finer than that of the whole board.
+      const finer = REGION_FINENESS.filter((k) => pitchFor(profiles.finest, k) < coarsest);
+      const latticeOver = (box: BBox): Lattice | undefined =>
+        finer.map((k) => buildSubLattice(board, profiles, box, k, maxLatticeNodes)).find((other): other is Lattice => other !== null);
+      const canGoOn = (): boolean => passes < maxPasses && expansions < effortLeft;
+      const missingOn = (nets: ReadonlySet<NetId>): NetConnectivity[] => unroutedOn(derived).filter(({ net }) => nets.has(net));
+      const countUnrouted = (): number => unroutedOn(derived).reduce((sum, { unrouted }) => sum + unrouted, 0);
+      /** Keeps these batches. */
+      const keep = (others: readonly Batch[], wiring = batchWiring(board, others)): void => {
+        kept.splice(0, kept.length, ...others);
+        frozen = wiring;
+        derived = withFrozen(board, frozen);
+      };
+      const commit = (batch: Batch | null): void => {
+        if (batch === null) return;
+        kept.push(batch);
+        frozen = appendBatch(board, frozen, batch);
+        derived = withFrozen(board, frozen);
+      };
+      /**
+       * Routes the missing connections of the nets again in the region, with all other copper fixed. Returns their copper,
+       * or null if there was nothing to route.
+       */
+      const reroute = async (box: BBox, nets: ReadonlySet<NetId>): Promise<Batch | null> => {
+        const local = latticeOver(box);
+        const missing = missingOn(nets);
+        if (local === undefined || missing.length === 0) return null;
+        const [passesBefore, expansionsBefore, routedBefore] = [passes, expansions, toRoute.size - unroutedOn(derived).length];
+        const session = createRouteSession(
+          derived,
+          rules,
+          missing,
+          { seed, maxPasses: maxPasses - passes, effortLimit: effortLeft - expansions, timeLimitMs: timeLimitMs === null ? null : Math.max(0, timeLimitMs - clock.elapsedMs()), maxLatticeNodes },
+          { directions, region: { lattice: local, area: box } },
+        );
+        const result = await session.run({
+          ...(signal === undefined ? {} : { signal }),
+          onProgress: (progress) =>
+            onProgress?.({ ...progress, phase: 'route', pass: passesBefore + progress.pass, netsTotal: toRoute.size, netsRouted: routedBefore + progress.netsRouted, expansions: expansionsBefore + progress.expansions }),
+        });
+        [passes, expansions] = [passesBefore + result.passes, expansionsBefore + result.expansions];
+        refinedPitch = Math.min(refinedPitch, session.pitch);
+        if (result.stoppedBy !== 'converged') outcome = result.stoppedBy;
+        return session.copper();
+      };
+      const clusters = unroutedClusters(derived, profiles, unroutedOn(derived), (box) => latticeOver(box) !== undefined);
+      for (const cluster of clusters) {
+        if (!canGoOn()) break;
+        commit(await reroute(cluster.box, new Set(cluster.nets)));
+      }
+      // The copper of other nets can cut off what is still missing. Once for each cluster, the missing connections are
+      // routed with the copper of the other nets in the region lifted, and the nets that this crosses are then routed
+      // again with them. That is kept only if fewer connections are missing.
+      for (const cluster of clusters) {
+        if (!canGoOn()) break;
+        const nets = new Set(cluster.nets);
+        if (missingOn(nets).length === 0) continue;
+        const inside = new Set(netsInside(derived, cluster, kept.flat()));
+        if (inside.size === 0) continue;
+        const before = { batches: [...kept], frozen, unrouted: countUnrouted() };
+        const without = (ripped: ReadonlySet<NetId>): Batch[] => before.batches.map((batch) => batch.filter(({ net }) => !ripped.has(net)));
+        keep(without(inside));
+        const probe = await reroute(cluster.box, nets);
+        const crossed = new Set(netsNear(board, before.batches.flat().filter(({ net }) => inside.has(net)), probe ?? [], profiles.finest));
+        if (crossed.size > 0) {
+          keep(without(crossed));
+          commit(await reroute(cluster.box, new Set([...nets, ...crossed])));
+        }
+        if (crossed.size === 0 || countUnrouted() >= before.unrouted) keep(before.batches, before.frozen);
+      }
+      refinedRouted = toRoute.size - unroutedOn(derived).length;
+      return outcome;
+    };
+
     await report('prepare');
     await clock.checkpoint();
-    const stoppedBy = await route();
+    const routedBy = await route();
     ripConflicts();
+    const refines = routedBy !== 'time' && countMissing() > 0 && passes < maxPasses && canRefine();
+    const stoppedBy = refines ? await refine(routedBy) : routedBy;
     conflicts = 0;
     await report('finalize');
     await clock.checkpoint();
@@ -308,19 +460,28 @@ export function createRouteSession(
   return {
     run,
     wiring: () => {
-      lastWiring = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]));
+      if (batches !== null) lastWiring = batchWiring(board, batches);
+      else lastWiring = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]));
       return lastWiring;
     },
     drop: (items) => {
       if (items.length === 0) return 0;
+      if (batches !== null) {
+        const all = batches.flat();
+        const ripped = new Set(items.flatMap((item) => ownedBy(all, lastWiring, item, (copper) => copper.wiring)));
+        batches = batches.map((batch) => batch.filter((copper) => !ripped.has(copper)));
+        return ripped.size;
+      }
       const context = prepare();
       // The owners of all items are found before any of them is ripped.
-      const ripped = new Set(items.flatMap((item) => ownersOf(context, routed, lastWiring, item)));
-      rip(context, ripped);
+      const connections = [...routed.values()].flatMap(({ net, connections }) => connections.map((connection) => ({ net, connection })));
+      const ripped = new Set(items.flatMap((item) => ownedBy(connections, lastWiring, item, ({ net, connection }) => copperOf(context, { net, connections: [connection] }))));
+      rip(context, new Set([...ripped].map(({ connection }) => connection)));
       return ripped.size;
     },
+    copper: connectionCopper,
     get pitch() {
-      return lattice.pitch;
+      return batches === null ? lattice.pitch : Math.min(lattice.pitch, refinedPitch);
     },
     diagnostics: [],
   };
@@ -334,39 +495,31 @@ const PATIENCE = 8;
 /** The same on every other lattice, for a board that may be completed. */
 const LAST_PATIENCE = 30;
 
+/**
+ * What refining regions may expand, as a share of what the attempts on the whole board may. It comes on top, so that a
+ * board that those attempts complete is routed the same as without regions.
+ */
+const REGION_EFFORT_SHARE = 1;
+
 const isOver = (clock: Clock, timeLimitMs: number | null): boolean => timeLimitMs !== null && clock.elapsedMs() >= timeLimitMs;
 
-/** The connections to rip for an item of `wiring`. */
-function ownersOf(
-  context: RouterContext,
-  routed: ReadonlyMap<NetId, RoutedNet>,
+/**
+ * The connections to rip for an item of `wiring`: those of its net that own it by `ownersOf`, or all of its net if none
+ * does. The owners of all items are found before any of them is ripped. Throws `RangeError` for an item that `wiring`
+ * does not have.
+ */
+function ownedBy<T extends { readonly net: NetId }>(
+  connections: readonly T[],
   wiring: Wiring,
   { kind, index }: { readonly kind: 'wire' | 'via'; readonly index: number },
-): readonly RoutedConnection[] {
+  copperOf: (connection: T) => Wiring,
+): T[] {
   const wire = kind === 'wire' ? wiring.wires[index] : undefined;
   const via = kind === 'via' ? wiring.vias[index] : undefined;
   const net = (wire ?? via)?.net ?? null;
-  if (net === null) throw new RangeError(`the last wiring has no ${kind} ${index}`);
-  const connections = routed.get(net)?.connections ?? [];
-  const owners = connections.filter((connection) => {
-    const own = copperOf(context, { net, connections: [connection] });
-    return (
-      (wire !== undefined && own.wires.some((other) => overlaps(wire, other))) ||
-      (via !== undefined && own.vias.some(({ at }) => sqDist(at, via.at) === 0))
-    );
-  });
-  return owners.length > 0 ? owners : connections;
-}
-
-const segmentsOf = ({ points }: Wire): (readonly [Point, Point])[] => points.slice(1).map((to, index) => [points[index] ?? to, to]);
-
-/** Whether the centre lines have more than single points in common. */
-const overlaps = (a: Wire, b: Wire): boolean =>
-  a.layer === b.layer && segmentsOf(a).some(([from, to]) => segmentsOf(b).some(([start, end]) => segmentsOverlap(from, to, start, end)));
-
-function segmentsOverlap(a: Point, b: Point, c: Point, d: Point): boolean {
-  if (orient(a, b, c) !== 0 || orient(a, b, d) !== 0) return false;
-  // Along ab, in units of its length squared.
-  const [toC, toD] = [dot(a, b, c), dot(a, b, d)];
-  return Math.min(Math.max(toC, toD), sqDist(a, b)) > Math.max(Math.min(toC, toD), 0);
+  const item = wire !== undefined ? { wire } : via !== undefined ? { via } : null;
+  if (item === null || net === null) throw new RangeError(`the last wiring has no ${kind} ${index}`);
+  const ofNet = connections.filter((connection) => connection.net === net);
+  const owners = ownersOf(ofNet.map(copperOf), item).flatMap((owner) => ofNet[owner] ?? []);
+  return owners.length > 0 ? owners : ofNet;
 }

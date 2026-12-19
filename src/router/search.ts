@@ -132,9 +132,24 @@ export function findPath(context: RouterContext, request: SearchRequest, cost: C
   }
 }
 
-/** Does what `findPath` does, and yields after every `EXPANSIONS_PER_STEP` nodes, so that other tasks can run meanwhile. */
+/**
+ * Does what `findPath` does, and yields after every `EXPANSIONS_PER_STEP` nodes, so that other tasks can run meanwhile.
+ * It holds the scratch of the context from its first step until it ends or is closed with `return` or `throw`.
+ * Throws `Error` if another search holds it.
+ */
 export function* searchPath(context: RouterContext, request: SearchRequest, cost: CostModel): Generator<void, SearchResult> {
-  const { board, rules, profiles, lattice, maps, access, occupancy, directions } = context;
+  const { scratch } = context;
+  if (scratch.inUse) throw new Error('another search on this context has not ended');
+  scratch.inUse = true;
+  try {
+    return yield* search(context, request, cost);
+  } finally {
+    scratch.inUse = false;
+  }
+}
+
+function* search(context: RouterContext, request: SearchRequest, cost: CostModel): Generator<void, SearchResult> {
+  const { board, rules, profiles, lattice, maps, access, occupancy, scratch, directions } = context;
   const { history } = occupancy;
   const basesOf = lattice.layers.map((layer) => moveBases(directions?.get(layer)));
   const { net, maxExpansions } = request;
@@ -223,9 +238,12 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
     cost.via,
   );
 
-  // 5 bytes per node of the window, of the 7 that ARCHITECTURE section 3.4 allows per node of the lattice.
-  const costs = new Uint32Array(slotCount * layerSize).fill(UNREACHED);
-  const cameFrom = new Uint8Array(slotCount * layerSize);
+  // 5 bytes per node of the window, of the 7 that ARCHITECTURE section 3.4 allows per node of the lattice. Views of
+  // the scratch: a node outside the window reads as undefined, as in arrays of its own.
+  const nodeCount = slotCount * layerSize;
+  if (nodeCount > scratch.costs.length) throw new RangeError(`the scratch has ${scratch.costs.length} nodes, but the window ${nodeCount}`);
+  const costs = scratch.costs.subarray(0, nodeCount).fill(UNREACHED);
+  const cameFrom = scratch.cameFrom.subarray(0, nodeCount);
   const open = new OpenSet();
   const reach = (node: number, x: number, y: number, layerSlot: number, nodeCost: number, from: number): void => {
     if (nodeCost >= (costs[node] ?? 0)) return;
@@ -237,7 +255,7 @@ export function* searchPath(context: RouterContext, request: SearchRequest, cost
   /** Each is cheaper than the one before. */
   const goals: Goal[] = [];
   /** A goal is in the open set like a node, numbered after all others. */
-  const goalNode = slotCount * layerSize;
+  const goalNode = nodeCount;
   const reachGoal = (goal: Goal): void => {
     if (goal.cost >= (goals.at(-1)?.cost ?? Infinity)) return;
     goals.push(goal);
@@ -368,19 +386,26 @@ interface OpenNode {
   readonly node: number;
 }
 
+/** The entries that an open set has room for before it first grows. */
+const INITIAL_CAPACITY = 1024;
+
 /**
  * A binary heap of nodes, by total: the cost and the estimate from there. Nodes of the same total are in the order
  * of their cost, the deepest first, and then of their number. So the order is total: no two entries have the same
  * cost and node.
  */
 class OpenSet {
-  // Arrays of numbers instead of one of objects, because most of the time of a search goes into the heap.
-  private readonly totals: number[] = [];
-  private readonly costs: number[] = [];
-  private readonly nodes: number[] = [];
+  // Typed arrays instead of one of objects, because most of the time of a search goes into the heap. A total can pass
+  // 2 ** 32, but every total and cost is an integer, which a double holds exactly.
+  private totals = new Float64Array(INITIAL_CAPACITY);
+  private costs = new Float64Array(INITIAL_CAPACITY);
+  private nodes = new Uint32Array(INITIAL_CAPACITY);
+  private size = 0;
 
   push(total: number, cost: number, node: number): void {
-    let index = this.totals.length;
+    if (this.size === this.nodes.length) this.grow();
+    let index = this.size;
+    this.size += 1;
     while (index > 0) {
       const parent = (index - 1) >> 1;
       if (!this.isAfter(parent, total, cost, node)) break;
@@ -392,12 +417,13 @@ class OpenSet {
 
   /** Removes the first entry. */
   pop(): OpenNode | undefined {
+    if (this.size === 0) return undefined;
     const { totals, costs, nodes } = this;
     const first = { cost: costs[0] ?? 0, node: nodes[0] ?? 0 };
-    const [total, cost, node] = [totals.pop(), costs.pop(), nodes.pop()];
-    if (total === undefined || cost === undefined || node === undefined) return undefined;
-    const { length } = totals;
+    this.size -= 1;
+    const length = this.size;
     if (length === 0) return first;
+    const [total, cost, node] = [totals[length] ?? 0, costs[length] ?? 0, nodes[length] ?? 0];
     let index = 0;
     for (;;) {
       let child = 2 * index + 1;
@@ -408,6 +434,18 @@ class OpenSet {
     }
     this.put(index, total, cost, node);
     return first;
+  }
+
+  /** Doubles the room. */
+  private grow(): void {
+    const capacity = 2 * this.nodes.length;
+    const totals = new Float64Array(capacity);
+    const costs = new Float64Array(capacity);
+    const nodes = new Uint32Array(capacity);
+    totals.set(this.totals);
+    costs.set(this.costs);
+    nodes.set(this.nodes);
+    [this.totals, this.costs, this.nodes] = [totals, costs, nodes];
   }
 
   /** Whether the entry at the index comes after one with these values. */
