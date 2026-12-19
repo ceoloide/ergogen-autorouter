@@ -5,7 +5,7 @@ export type { DsnDocument } from './dsn/document.js';
 export { parseDsn } from './dsn/parse.js';
 export type { NetConnectivity } from './model/board.js';
 export { UnsupportedBoardError } from './model/build-board.js';
-export type { RuleOptions } from './model/rules.js';
+export type { NetClassRule, RuleOptions } from './model/rules.js';
 export type { RouteProgress } from './router/route.js';
 export type { VerifyReport, Violation } from './verify/report.js';
 export { type AutorouterClient, createWorkerClient } from './worker/client.js';

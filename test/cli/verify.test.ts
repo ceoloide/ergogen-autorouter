@@ -15,6 +15,13 @@ beforeAll(() => {
   compiled.write('necked.ses', ses('(wire (path F 1200 0 0 100000 0))'));
   compiled.write('empty.ses', ses(''));
   compiled.write('bad.ses', '(session');
+  compiled.write('edge.json', JSON.stringify({ edgeClearance: 200.1 }));
+  compiled.write('wide.json', JSON.stringify({ netClasses: { C: { width: 150 } }, minimums: { width: 125 } }));
+  compiled.write('not-json.json', '{ edgeClearance: 1 }');
+  compiled.write('typo.json', JSON.stringify({ minimum: { width: 125 } }));
+  compiled.write('wrong-type.json', JSON.stringify({ allNetClasses: { via: { diameter: 800 } } }));
+  compiled.write('zero.json', JSON.stringify({ allNetClasses: { width: 0 } }));
+  compiled.write('negative.json', JSON.stringify({ edgeClearance: -1 }));
 });
 
 afterAll(() => {
@@ -56,6 +63,14 @@ describe('verify', { timeout: 30_000 }, () => {
     expect(stdout).toContain(`router-introduced violations: 1 (${kind} 1)`);
   });
 
+  it('applies the rules of --rules, and the other rule flags over them', () => {
+    expect(compiled.run(['verify', 'open.dsn', 'near-edge.ses', '--rules', 'edge.json'])).toMatchObject({ status: 1, stdout: expect.stringContaining('(edge 1)') });
+    expect(compiled.run(['verify', 'open.dsn', 'near-edge.ses', '--rules', 'edge.json', '--edge-clearance', '200'])).toMatchObject({ status: 0 });
+    // 200 µm wires in a class of 150 µm, and a 120 µm neck below the minimum of 125 µm.
+    expect(compiled.run(['verify', 'open.dsn', 'routed.ses', '--rules', 'wide.json'])).toMatchObject({ status: 1, stdout: expect.stringContaining('(width 1)') });
+    expect(compiled.run(['verify', 'open.dsn', 'necked.ses', '--rules', 'wide.json'])).toMatchObject({ status: 1, stdout: expect.stringContaining('(width 1)') });
+  });
+
   it('writes the report with --json', () => {
     const { status, stdout } = compiled.run(['verify', '--json', 'open.dsn']);
     expect(status).toBe(1);
@@ -70,6 +85,11 @@ describe('verify', { timeout: 30_000 }, () => {
     ['an unknown flag', ['verify', 'open.dsn', '--strict'], 'UsageError'],
     ['a bad length', ['verify', 'open.dsn', '--edge-clearance', '0.5mm'], 'UsageError'],
     ['a missing file', ['verify', 'missing.dsn'], 'ENOENT'],
+    ['a rules file that is not JSON', ['verify', 'open.dsn', '--rules', 'not-json.json'], 'UsageError: --rules not-json.json is not JSON'],
+    ['a rules file with an unknown field', ['verify', 'open.dsn', '--rules', 'typo.json'], 'UsageError: the rules file has no field "minimum"'],
+    ['a via without a drill', ['verify', 'open.dsn', '--rules', 'wrong-type.json'], 'UsageError: allNetClasses.via needs a diameter and a drill'],
+    ['a negative length in a rules file', ['verify', 'open.dsn', '--rules', 'negative.json'], 'UsageError: edgeClearance must be a length in µm, not -1'],
+    ['rules that cannot apply', ['verify', 'open.dsn', '--rules', 'zero.json'], 'RangeError: allNetClasses.width'],
     ['a DSN that does not parse', ['verify', 'bad.dsn'], 'DsnParseError'],
     ['an unsupported DSN', ['verify', 'unsupported.dsn'], 'UnsupportedBoardError'],
     ['an SES that does not parse', ['verify', 'open.dsn', 'bad.ses'], 'DsnParseError'],

@@ -15,6 +15,8 @@ beforeAll(() => {
   compiled.write('tree.dsn', readFixture('router/route/tree.dsn'));
   compiled.write('bad.dsn', '(pcb test');
   compiled.write('unsupported.dsn', readFixture('dsn/dialect.dsn'));
+  compiled.write('rules.json', JSON.stringify({ edgeClearance: 700, allNetClasses: { width: 250, via: { diameter: 800, drill: 400 } } }));
+  compiled.write('bad-rules.json', JSON.stringify({ minimums: { viaDrill: 0 } }));
 });
 
 afterAll(() => {
@@ -59,6 +61,11 @@ describe('route', { timeout: 30_000 }, () => {
     ['tree.dsn', ['--seed', '2'], { seed: 2 }],
     ['narrow.dsn', ['--min-neck-width', '99.6'], { minNeckWidth: 99.6 }],
     ['crossing.dsn', ['--edge-clearance', '700', '--hole-clearance', '300'], { edgeClearance: 700, holeClearance: 300 }],
+    [
+      'crossing.dsn',
+      ['--rules', 'rules.json', '--edge-clearance', '600'],
+      { edgeClearance: 600, allNetClasses: { width: 250, via: { diameter: 800, drill: 400 } } },
+    ],
   ])('routes %s with %s', async (file, flags, options) => {
     compiled.run(['route', file, '--output', 'options.ses', ...flags]);
     expect(compiled.read('options.ses')).toBe((await autoroute(compiled.read(file), options)).ses);
@@ -72,6 +79,8 @@ describe('route', { timeout: 30_000 }, () => {
     ['a bad number', ['crossing.dsn', '-o', 'x.ses', '--max-passes', '1.5'], 'UsageError: --max-passes must be a whole number'],
     ['a bad length', ['crossing.dsn', '-o', 'x.ses', '--edge-clearance', '1mm'], 'UsageError'],
     ['a missing file', ['missing.dsn', '-o', 'x.ses'], 'ENOENT'],
+    ['a missing rules file', ['crossing.dsn', '-o', 'x.ses', '--rules', 'missing.json'], 'ENOENT'],
+    ['rules that cannot apply', ['crossing.dsn', '-o', 'x.ses', '--rules', 'bad-rules.json'], 'RangeError: minimums.viaDrill'],
     ['a DSN that does not parse', ['bad.dsn', '-o', 'x.ses'], 'DsnParseError'],
     ['an unsupported DSN', ['unsupported.dsn', '-o', 'x.ses'], 'UnsupportedBoardError'],
   ])('exits with 2 for %s, without an SES', (_case, args, message) => {
