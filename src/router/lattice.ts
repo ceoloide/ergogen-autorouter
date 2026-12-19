@@ -40,17 +40,23 @@ export function rho(R: number, pitch: number): number {
 }
 
 /**
- * Builds the lattice over the area where copper may go. The pitch grows above `pitchFor` until the number of
- * nodes over all routable layers is at most `maxLatticeNodes`.
+ * Builds the lattice over the area where copper may go, or over its part in `area`. The pitch grows above `pitchFor`
+ * until the number of nodes over all routable layers is at most `maxLatticeNodes`.
  * Throws `RangeError` if `maxLatticeNodes` does not allow one node per routable layer.
  */
-export function buildLattice(board: Board, profiles: Profiles, options: { k: Fineness; maxLatticeNodes: number }): Lattice {
+export function buildLattice(board: Board, profiles: Profiles, options: { k: Fineness; maxLatticeNodes: number; area?: BBox | undefined }): Lattice {
   const { k, maxLatticeNodes } = options;
   const layers = board.layers.filter(({ routable }) => routable).map(({ id }) => id);
   if (!(maxLatticeNodes >= layers.length)) {
     throw new RangeError(`maxLatticeNodes is ${maxLatticeNodes}, but the board has ${layers.length} routable layers`);
   }
-  const area = routingArea(board, profiles);
+  const whole = routingArea(board, profiles);
+  const area = options.area === undefined ? whole : {
+    minX: Math.max(whole.minX, options.area.minX),
+    minY: Math.max(whole.minY, options.area.minY),
+    maxX: Math.min(whole.maxX, options.area.maxX),
+    maxY: Math.min(whole.maxY, options.area.maxY),
+  };
   let pitch = pitchFor(profiles.finest, k);
   for (;;) {
     const ix0 = firstNode(area.minX, pitch);

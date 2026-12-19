@@ -5,7 +5,7 @@ import type { Board, NetId, Pad } from '../../../../src/model/board.js';
 import { loadBoard } from '../../../../src/model/load.js';
 import { type RuleOptions, resolveRules } from '../../../../src/model/rules.js';
 import { buildAccess } from '../../../../src/router/access.js';
-import type { RouterContext } from '../../../../src/router/context.js';
+import { type RouterContext, createSearchScratch } from '../../../../src/router/context.js';
 import { buildLattice, pointOf } from '../../../../src/router/lattice.js';
 import { createOccupancy } from '../../../../src/router/occupancy.js';
 import { buildProfiles } from '../../../../src/router/profiles.js';
@@ -20,7 +20,7 @@ export function contextOf(dsn: string, { maxLatticeNodes = Infinity, ...options 
   const lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes });
   const maps = buildStaticMaps(board, rules, profiles, lattice);
   const access = buildAccess(board, rules, profiles, maps);
-  return { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access) };
+  return { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access), scratch: createSearchScratch(lattice) };
 }
 
 export function netNamed({ nets }: Board, name: string): NetId {

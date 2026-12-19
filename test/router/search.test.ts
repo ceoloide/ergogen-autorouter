@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { verifySes } from '../../src/api.js';
 import { sqDist } from '../../src/geom/point.js';
 import type { NetId } from '../../src/model/board.js';
-import type { RouterContext } from '../../src/router/context.js';
+import { type RouterContext, createSearchScratch } from '../../src/router/context.js';
 import { columnOf, pointOf } from '../../src/router/lattice.js';
 import { type RoutedConnection, type RoutedNet, toWiring } from '../../src/router/routed.js';
 import { type CostModel, type Endpoint, HARD_BLOCK, type SearchRequest, findPath } from '../../src/router/search.js';
@@ -211,25 +211,30 @@ describe('from DSN to SES', () => {
   });
 });
 
-it('takes 5 bytes per node of the window, of the 7 that are allowed', () => {
+it('takes 5 bytes per node of the lattice, of the 7 that are allowed, once for all searches', () => {
   const context = crossing();
-  let bytes = 0;
-  const counted = <T extends Uint8ArrayConstructor | Uint32ArrayConstructor>(original: T): T =>
+  const nodes = 2 * context.lattice.nx * context.lattice.ny;
+  const { costs, cameFrom } = createSearchScratch(context.lattice);
+  expect(costs.byteLength + cameFrom.byteLength).toBe(5 * nodes);
+  const lengths: number[] = [];
+  const counted = <T extends Uint8ArrayConstructor | Uint32ArrayConstructor | Float64ArrayConstructor>(original: T): T =>
     new Proxy(original, {
       construct(target, [length]: [number]) {
-        const array = new target(length);
-        bytes += array.byteLength;
-        return array;
+        lengths.push(length);
+        return new target(length);
       },
     });
   vi.stubGlobal('Uint8Array', counted(Uint8Array));
   vi.stubGlobal('Uint32Array', counted(Uint32Array));
+  vi.stubGlobal('Float64Array', counted(Float64Array));
   try {
     found(context, between(context, 'a1', 'a2'));
+    found(context, between(context, 'b1', 'b2'));
   } finally {
     vi.unstubAllGlobals();
   }
-  expect(bytes).toBe(5 * 2 * context.lattice.nx * context.lattice.ny);
+  // The searches allocate nothing per node of the lattice: the scratch of the context holds it.
+  expect(lengths.every((length) => length < nodes)).toBe(true);
 });
 
 it('gives every entry segment a base cost, however short, so that a price can be a multiple of it', () => {

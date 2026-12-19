@@ -20,7 +20,11 @@ export interface AutorouteOptions extends RuleOptions {
   seed?: number;
   /** How often to go over the nets at most, on all lattices together. Default: 200. */
   maxPasses?: number;
-  /** How many lattice nodes all searches together may expand. Default: 400 million. */
+  /**
+   * How many lattice nodes all searches on the whole board together may expand. A board whose finest lattice would
+   * have more than `maxLatticeNodes` nodes may expand as many again to route connections that are still missing on
+   * finer lattices over their regions. Default: 400 million.
+   */
   effortLimit?: number;
   /** Checked every few milliseconds. The result then depends on the speed of the machine. Default: no limit. */
   timeLimitMs?: number;
@@ -82,7 +86,7 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
       timeLimitMs: options.timeLimitMs ?? null,
       maxLatticeNodes: options.maxLatticeNodes ?? DEFAULT_MAX_LATTICE_NODES,
     },
-    directions,
+    { directions, connectivityOf: (derived) => netConnectivity(derived, EMPTY_WIRING) },
   );
   const { stoppedBy, passes, expansions } = await session.run(options);
 
