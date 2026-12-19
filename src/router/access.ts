@@ -251,8 +251,22 @@ function nodesNearPlanes({ planes }: Board, lattice: Lattice, distanceFor: (net:
   return (plane, column) => {
     const ix = ix0 + (column % nx);
     const row = (found.get(plane) ?? rowsNear(plane)).get(iy0 + Math.floor(column / nx));
-    return row?.some(({ from, to }) => from <= ix && ix <= to) ?? false;
+    return row !== undefined && inSpans(row, ix);
   };
+}
+
+/** Whether ix is in one of the spans, which ascend and are apart, by binary search: a plane can have many in a row. */
+function inSpans(spans: readonly Span[], ix: number): boolean {
+  let [low, high] = [0, spans.length - 1];
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const span = spans[middle];
+    if (span === undefined) return false;
+    if (ix < span.from) high = middle - 1;
+    else if (ix > span.to) low = middle + 1;
+    else return true;
+  }
+  return false;
 }
 
 /** The nodes inside any of the shapes, as spans by row. The rows are in no order, and their spans ascend and are apart. */
