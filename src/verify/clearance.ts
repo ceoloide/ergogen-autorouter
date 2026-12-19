@@ -164,14 +164,16 @@ export function clearanceViolations(board: Board, items: readonly CopperItem[], 
 /**
  * Every pair of items under a creepage rule whose path over the surface, around the outline and the cutouts, is
  * shorter than the rule: one violation per pair and layer, with that path as its gap. A short is not one, as it is
- * reported as such. A cutout that is the slot of a pad is copper, not a barrier. Nothing to do without a rule.
+ * reported as such. A cutout that is the slot of a pad is copper, not a barrier, and neither is an outline that is
+ * not enforced. Nothing to do without a rule.
  */
 export function creepageViolations(board: Board, items: readonly CopperItem[], copper: CopperIndex, rules: Rules): Violation[] {
   if (rules.creepageRules.length === 0) return [];
   const reach = Math.max(...rules.creepageRules.map(({ clearance }) => clearance));
-  const barriers = [board.outline?.shape, ...board.cutouts.filter(({ exemptNet }) => exemptNet === null).map(({ shape }) => shape)].flatMap((shape) =>
-    shape?.skeleton.kind === 'region' ? shape.skeleton.rings : [],
-  );
+  const barriers = [
+    board.outline?.enforced ? board.outline.shape : undefined,
+    ...board.cutouts.filter(({ exemptNet }) => exemptNet === null).map(({ shape }) => shape),
+  ].flatMap((shape) => (shape?.skeleton.kind === 'region' ? shape.skeleton.rings : []));
   return closestShortfalls(items, copper, reach, (item, other, layer, a, b) => {
     const required = rules.creepageRequired(item.rule, other.rule, layer);
     if (required === 0) return undefined;

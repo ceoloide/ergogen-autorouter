@@ -107,6 +107,16 @@ describe('surfaceDistance', () => {
     expect(surfaceDistance(A, B, [outline], Infinity)).toBeCloseTo(10200 - 1000, 9);
   });
 
+  it('goes around a slot inside the outline, past outline corners nearer to one shape', () => {
+    // The outline corners (-25, ±26) behind A are nearer to A than the slot corners, but lead nowhere shorter.
+    const a = circle({ x: 0, y: 0 }, 0);
+    const b = circle({ x: 100, y: 0 }, 0);
+    const barriers = [rect(-25, -26, 200, 25), rect(49, -9, 51, 9)];
+    const expected = length({ x: 0, y: 0 }, { x: 49, y: 9 }, { x: 51, y: 9 }, { x: 100, y: 0 });
+    expect(surfaceDistance(a, b, barriers, Infinity)).toBeCloseTo(expected, 9);
+    expect(surfaceDistance(b, a, barriers, Infinity)).toBeCloseTo(expected, 9);
+  });
+
   it('is Infinity when a barrier encloses one of the shapes', () => {
     expect(surfaceDistance(A, circle({ x: 100, y: 5000 }, 50), [SLOT], Infinity)).toBe(Infinity);
   });
@@ -154,5 +164,37 @@ describe('surfaceDistance', () => {
       expect(Math.abs(ab - ba)).toBeLessThan(EPS);
       expect(ab).toBeGreaterThanOrEqual(gap(a, b) - EPS);
     }
+  });
+
+  it('is symmetric and exact below maxDistance, inside an outline with two slots', () => {
+    const outline = rect(-12000, -12000, 12000, 12000);
+    const slot = (): Ring => {
+      const x = random(20000) - 10000;
+      const y = random(20000) - 10000;
+      return random(2) === 0 ? rect(x, y, x + 1 + random(400), y + 1 + random(8000)) : rect(x, y, x + 1 + random(8000), y + 1 + random(400));
+    };
+    let checked = 0;
+    for (let run = 0; run < 300; run++) {
+      const a = randomShape();
+      const b = randomShape();
+      const first = slot();
+      const second = slot();
+      // The slots must not overlap, nor the copper a barrier.
+      if (gap(region([first]), region([second])) <= 0) continue;
+      const walls = [region([outline], true), region([first]), region([second])];
+      if ([a, b].some((shape) => walls.some((wall) => gap(shape, wall) <= 0))) continue;
+      const barriers = [outline, first, second];
+      const ab = surfaceDistance(a, b, barriers, Infinity);
+      const ba = surfaceDistance(b, a, barriers, Infinity);
+      if (ab === Infinity || ba === Infinity) {
+        expect(ab).toBe(ba);
+        continue;
+      }
+      checked++;
+      expect(Math.abs(ab - ba)).toBeLessThan(EPS);
+      expect(ab).toBeGreaterThanOrEqual(gap(a, b) - EPS);
+      expect(Math.abs(surfaceDistance(a, b, barriers, ab + EPS) - ab)).toBeLessThan(EPS);
+    }
+    expect(checked).toBeGreaterThan(100);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { region } from '../../src/geom/shapes.js';
 import { type Board, EMPTY_WIRING, type Wiring } from '../../src/model/board.js';
 import type { Violation } from '../../src/verify/report.js';
 import { verifyBoard, verifyBoardWithConstraints } from '../../src/verify/verify.js';
@@ -38,6 +39,14 @@ describe('creepage', () => {
     expect(check(board, 7600.1)).toEqual({ router: ['pad0 wire0 layer 0: 7600 < 76001'], input: [] });
     expect(check(board, 9200)).toEqual({ router: ['pad0 wire0 layer 0: 7600 < 92000'], input: [] });
     expect(check(board, 9200.1)).toEqual({ router: ['pad0 wire0 layer 0: 7600 < 92001'], input: ['pad0 pad1 layer 0: 9200 < 92001'] });
+  });
+
+  it('goes around the outline only when it is enforced', () => {
+    // An outline around HV1 alone, from (0, 0) to (10000, -16000) µm: it separates HV1 from LV1 and the LV wire.
+    const ring = { points: [{ x: 0, y: 0 }, { x: 100000, y: 0 }, { x: 100000, y: -160000 }, { x: 0, y: -160000 }] };
+    const around = (enforced: boolean): Board => ({ ...withoutSlot(board), outline: { shape: region([ring], true), enforced } });
+    expect(check(around(true), 5600.1)).toEqual({ router: [], input: [] });
+    expect(check(around(false), 5600.1)).toEqual({ router: ['pad0 wire0 layer 0: 5600 < 56001'], input: ['pad0 pad1 layer 0: 5200 < 56001'] });
   });
 
   it('is measured on the shared layer only, also when every layer is under the rule', () => {

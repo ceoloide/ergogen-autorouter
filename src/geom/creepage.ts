@@ -172,7 +172,7 @@ function straightTo(parts: readonly Part[], skeleton: Skeleton, p: Point, barrie
  * touch a barrier and run along it. It is `gap(a, b)` when the straight path is free, and Infinity when a barrier
  * separates the shapes. Exact, within float error, when it is below `maxDistance`; otherwise at least `maxDistance`.
  *
- * The shortest path bends only at barrier vertices, so this is Dijkstra's algorithm on the visibility graph of the
+ * The shortest path bends only at barrier vertices, so this is an A* search on the visibility graph of the
  * vertices near the two shapes. The copper must not overlap a barrier, and a region must not lie on a barrier.
  */
 export function surfaceDistance(a: Shape, b: Shape, barriers: readonly Ring[], maxDistance: number): number {
@@ -199,24 +199,29 @@ export function surfaceDistance(a: Shape, b: Shape, barriers: readonly Ring[], m
   // A free straight path between the nearest points: the gap, which the float residue of `straightBetween` must not change.
   if (best - direct < EPS) return gap(a, b);
 
-  // Only a vertex through which some path is shorter than the limit can be on the shortest path.
+  // Only a vertex through which some path is shorter than the limit can be on the shortest path. The straight
+  // distance to b never overestimates the rest of a path and grows by at most the length of a step, so taking the
+  // vertex of the smallest bound first settles each vertex once, and no path left is shorter once that bound is not.
   const lowerToB = (v: Point): number => pointSkeletonDistance(v, b.skeleton);
   const nodes = near.vertices.filter((v) => pointSkeletonDistance(v, a.skeleton) + lowerToB(v) < limit);
+  const lower = nodes.map(lowerToB);
   const reached = nodes.map((v) => straightTo(partsA, a.skeleton, v, near));
   const done = nodes.map(() => false);
   for (;;) {
     let next = -1;
+    let bound = Infinity;
     nodes.forEach((_, index) => {
-      if (!done[index] && (reached[index] ?? Infinity) < (reached[next] ?? Infinity)) next = index;
+      const through = (reached[index] ?? Infinity) + (lower[index] ?? Infinity);
+      if (!done[index] && through < bound) [next, bound] = [index, through];
     });
     const node = nodes[next];
+    if (node === undefined || bound >= Math.min(best, limit)) break;
     const length = reached[next] ?? Infinity;
-    if (node === undefined || length + lowerToB(node) >= Math.min(best, limit)) break;
     done[next] = true;
     best = Math.min(best, length + straightTo(partsB, b.skeleton, node, near));
     nodes.forEach((other, index) => {
       const via = length + distance(node, other);
-      if (done[index] || via >= (reached[index] ?? Infinity) || via + lowerToB(other) >= Math.min(best, limit)) return;
+      if (done[index] || via >= (reached[index] ?? Infinity) || via + (lower[index] ?? Infinity) >= Math.min(best, limit)) return;
       if (near.free(node, other)) reached[index] = via;
     });
   }
