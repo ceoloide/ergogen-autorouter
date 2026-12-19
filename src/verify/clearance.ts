@@ -1,3 +1,4 @@
+import { surfaceDistance } from '../geom/creepage.js';
 import { gap, skeletonDistance } from '../geom/distance.js';
 import { buildGridIndex } from '../geom/grid-index.js';
 import { type Point, sqDist } from '../geom/point.js';
@@ -5,7 +6,7 @@ import { type BBox, type Shape, type Skeleton, bbox, capsule, circle } from '../
 import { EPS, atLeast, roundHalfEven } from '../geom/units.js';
 import type { Board, ItemOrigin, LayerId, NetId, Wiring } from '../model/board.js';
 import type { ClearanceItem, Rules } from '../model/rules.js';
-import type { ItemRef, Violation } from './report.js';
+import type { ItemRef, Violation, ViolationKind } from './report.js';
 
 /** A pad, wire or via. Planes are not among them, because a plane does not obstruct other nets. */
 export interface CopperItem {
@@ -102,31 +103,38 @@ interface Approach {
   readonly b: Shape;
 }
 
+/** How far apart two pieces of copper are, and the rule that they are below. */
+export interface Shortfall {
+  readonly kind: ViolationKind;
+  readonly gap: number;
+  readonly required: number;
+}
+
 /**
- * Every pair of items of different nets that is closer than the rule: one violation per pair and shared layer,
- * where the gap is smallest. Two items without a net count as one net. A gap of zero is a short, also if the
- * rule is zero.
+ * Every pair of items of different nets whose pieces `measure` finds below a rule: one violation per pair and shared
+ * layer, where the gap is smallest. Two items without a net count as one net. `measure` sees each pair of pieces whose
+ * bounding boxes are within `reach`, once, with the item of the lower index first.
  */
-export function clearanceViolations(board: Board, items: readonly CopperItem[], copper: CopperIndex, rules: Rules): Violation[] {
-  const { defaults, classes } = board;
-  const reach = Math.max(defaults.clearance, defaults.smdSmdClearance ?? 0, ...classes.map(({ clearance }) => clearance));
+export function closestShortfalls(
+  items: readonly CopperItem[],
+  copper: CopperIndex,
+  reach: number,
+  measure: (item: CopperItem, other: CopperItem, layer: LayerId, a: Shape, b: Shape) => Shortfall | undefined,
+): Violation[] {
   return items.flatMap((item, index) => {
-    const closest = new Map<string, Approach & { readonly other: ItemRef }>();
+    const closest = new Map<string, Approach & Shortfall & { readonly other: ItemRef }>();
     for (const { layer, shape } of item.copper) {
       for (const piece of copper(layer, bbox(shape), reach)) {
         const other = items[piece.item];
         if (other === undefined || piece.item <= index || other.ref.net === item.ref.net) continue;
-        const required = rules.required(item.rule, other.rule);
-        const distance = gap(shape, piece.shape);
-        if (!isShort(distance) && atLeast(distance, required)) continue;
+        const found = measure(item, other, layer, shape, piece.shape);
+        if (found === undefined) continue;
         const key = `${layer} ${piece.item}`;
-        if (distance < (closest.get(key)?.gap ?? Infinity)) {
-          closest.set(key, { gap: distance, required, layer, a: shape, b: piece.shape, other: other.ref });
-        }
+        if (found.gap < (closest.get(key)?.gap ?? Infinity)) closest.set(key, { ...found, layer, a: shape, b: piece.shape, other: other.ref });
       }
     }
-    return [...closest.values()].map(({ gap: smallest, required, layer, a, b, other }): Violation => ({
-      kind: isShort(smallest) ? 'short' : 'clearance',
+    return [...closest.values()].map(({ kind, gap: smallest, required, layer, a, b, other }): Violation => ({
+      kind,
       layer,
       at: nearestPoint(a.skeleton, b.skeleton),
       a: item.ref,
@@ -137,7 +145,46 @@ export function clearanceViolations(board: Board, items: readonly CopperItem[], 
   });
 }
 
-const isShort = (distance: number): boolean => atLeast(0, distance);
+/**
+ * Every pair of items of different nets that is closer than the rule: one violation per pair and shared layer,
+ * where the gap is smallest. Two items without a net count as one net. A gap of zero is a short, also if the
+ * rule is zero.
+ */
+export function clearanceViolations(board: Board, items: readonly CopperItem[], copper: CopperIndex, rules: Rules): Violation[] {
+  const { defaults, classes } = board;
+  const reach = Math.max(defaults.clearance, defaults.smdSmdClearance ?? 0, ...classes.map(({ clearance }) => clearance));
+  return closestShortfalls(items, copper, reach, (item, other, _, a, b) => {
+    const required = rules.required(item.rule, other.rule);
+    const distance = gap(a, b);
+    if (!isShort(distance) && atLeast(distance, required)) return undefined;
+    return { kind: isShort(distance) ? 'short' : 'clearance', gap: distance, required };
+  });
+}
+
+/**
+ * Every pair of items under a creepage rule whose path over the surface, around the outline and the cutouts, is
+ * shorter than the rule: one violation per pair and layer, with that path as its gap. A short is not one, as it is
+ * reported as such. A cutout that is the slot of a pad is copper, not a barrier, and neither is an outline that is
+ * not enforced. Nothing to do without a rule.
+ */
+export function creepageViolations(board: Board, items: readonly CopperItem[], copper: CopperIndex, rules: Rules): Violation[] {
+  if (rules.creepageRules.length === 0) return [];
+  const reach = Math.max(...rules.creepageRules.map(({ clearance }) => clearance));
+  const barriers = [
+    board.outline?.enforced ? board.outline.shape : undefined,
+    ...board.cutouts.filter(({ exemptNet }) => exemptNet === null).map(({ shape }) => shape),
+  ].flatMap((shape) => (shape?.skeleton.kind === 'region' ? shape.skeleton.rings : []));
+  return closestShortfalls(items, copper, reach, (item, other, layer, a, b) => {
+    const required = rules.creepageRequired(item.rule, other.rule, layer);
+    if (required === 0) return undefined;
+    const distance = gap(a, b);
+    if (isShort(distance) || atLeast(distance, required)) return undefined;
+    const surface = surfaceDistance(a, b, barriers, required);
+    return atLeast(surface, required) ? undefined : { kind: 'creepage', gap: surface, required };
+  });
+}
+
+export const isShort = (distance: number): boolean => atLeast(0, distance);
 
 /** Something that is not copper and that wires and vias must keep clear of. */
 interface Obstacle {

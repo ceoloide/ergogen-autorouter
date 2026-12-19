@@ -12,7 +12,10 @@ export type ViolationKind =
   | 'layer'
   | 'off-grid'
   | 'dangling'
-  | 'input-changed';
+  | 'input-changed'
+  // Of the advanced rules: below the creepage distance over the surface, and coupled wires closer than their gap.
+  | 'creepage'
+  | 'diff-pair-gap';
 
 export interface ItemRef {
   readonly kind: 'pad' | 'wire' | 'via' | 'outline' | 'cutout' | 'hole' | 'rule-area';
@@ -42,3 +45,21 @@ export interface VerifyReport {
   readonly routerIntroduced: readonly Violation[];
   readonly preExisting: readonly Violation[];
 }
+
+/** A routed length or skew that misses its target. Not a violation: nothing is ripped up for it. */
+export type ConstraintKind = 'length-min' | 'length-max' | 'length-match' | 'diff-pair-skew' | 'diff-pair-uncoupled';
+
+export interface ConstraintIssue {
+  readonly kind: ConstraintKind;
+  readonly nets: readonly NetId[];
+  readonly actualUm: number;
+  /** The bound that `actualUm` misses, or the length that a match group aims at. */
+  readonly targetUm: number;
+  /** For `length-match`: how far from the target a length may be. */
+  readonly toleranceUm?: number;
+  /** The match group, or the named differential pair. */
+  readonly group?: string;
+}
+
+/** A report with the constraints of the advanced rules. Internal until they join `VerifyReport`. */
+export type VerifyResult = VerifyReport & { readonly constraints: readonly ConstraintIssue[] };

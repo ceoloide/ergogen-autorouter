@@ -1,5 +1,5 @@
 import { umToUnits } from '../geom/units.js';
-import type { Board, NetClass, NetId } from './board.js';
+import type { Board, LayerId, NetClass, NetId } from './board.js';
 
 /** The rules of a net class, in µm. Each given field replaces the value of the DSN. */
 export interface NetClassRule {
@@ -28,6 +28,92 @@ export interface RuleOptions {
   minimums?: { width?: number; clearance?: number; viaDiameter?: number; viaDrill?: number };
 }
 
+/** Copper of `netsA` and copper of `netsB` keep `clearanceUm` apart over the board surface, around slots. */
+export interface CreepageRule {
+  readonly netsA: readonly string[];
+  readonly netsB: readonly string[];
+  readonly clearanceUm: number;
+  /** Only on the front and back layers. Default: true. */
+  readonly outerLayersOnly?: boolean;
+}
+
+/** Two nets routed as a coupled pair. */
+export interface DiffPairRule {
+  readonly name?: string;
+  readonly positive: string;
+  readonly negative: string;
+  /** The copper gap between the coupled wires. */
+  readonly gapUm: number;
+  /** The width of the wires of both nets. Default: that of each net's class. */
+  readonly widthUm?: number;
+  readonly maxUncoupledLengthUm?: number;
+  /** The largest difference of the lengths of the two nets. */
+  readonly maxSkewUm?: number;
+}
+
+/** Bounds on the routed length of a net, between `fromPin` and `toPin` where given, else between its farthest pads. */
+export interface LengthRule {
+  readonly net: string;
+  readonly minUm?: number;
+  readonly maxUm?: number;
+  readonly fromPin?: { readonly ref: string; readonly pin: string };
+  readonly toPin?: { readonly ref: string; readonly pin: string };
+}
+
+/** Nets whose lengths are within `toleranceUm` of `targetUm`, or of the longest of them. */
+export interface MatchGroupRule {
+  readonly name: string;
+  readonly nets: readonly string[];
+  readonly toleranceUm: number;
+  readonly targetUm?: number;
+}
+
+/** The rules of M8, in µm. Internal until they join `RuleOptions`. */
+export interface AdvancedRuleOptions {
+  creepageRules?: readonly CreepageRule[];
+  diffPairs?: readonly DiffPairRule[];
+  lengthRules?: readonly LengthRule[];
+  matchGroups?: readonly MatchGroupRule[];
+  /** Whether two vias whose spans share no layer may stand at one point. Default: true. */
+  allowStackedVias?: boolean;
+}
+
+/** A `CreepageRule` in units, by net id. */
+export interface ResolvedCreepageRule {
+  readonly netsA: ReadonlySet<NetId>;
+  readonly netsB: ReadonlySet<NetId>;
+  readonly clearance: number;
+  readonly outerLayersOnly: boolean;
+}
+
+/** A `DiffPairRule` in units, by net id. A missing bound is null. */
+export interface ResolvedDiffPair {
+  readonly name: string | null;
+  readonly positive: NetId;
+  readonly negative: NetId;
+  readonly gap: number;
+  readonly width: number | null;
+  readonly maxUncoupledLength: number | null;
+  readonly maxSkew: number | null;
+}
+
+/** A `LengthRule` in units, by net id, with its pins as indices into `Board.pads`. A missing bound is null. */
+export interface ResolvedLengthRule {
+  readonly net: NetId;
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly fromPad: number | null;
+  readonly toPad: number | null;
+}
+
+/** A `MatchGroupRule` in units, by net id. */
+export interface ResolvedMatchGroup {
+  readonly name: string;
+  readonly nets: readonly NetId[];
+  readonly tolerance: number;
+  readonly target: number | null;
+}
+
 export type ClearanceItem =
   | { readonly kind: 'pad'; readonly net: NetId | null; readonly smd: boolean }
   | { readonly kind: 'wire' | 'via'; readonly net: NetId | null };
@@ -39,16 +125,28 @@ export interface Rules {
   edgeClearance(net: NetId | null): number;
   holeClearance(net: NetId | null): number;
   minNeckWidth(net: NetId): number;
+  /** The width of the class, or of the differential pair of the net if that sets one. */
   wireWidth(net: NetId): number;
   viaDiameter(net: NetId): number;
+  /** The creepage distance between two items of different nets on the layer: the largest rule that applies, or 0. */
+  creepageRequired(a: ClearanceItem, b: ClearanceItem, layer: LayerId): number;
+  readonly allowStackedVias: boolean;
+  readonly creepageRules: readonly ResolvedCreepageRule[];
+  readonly diffPairs: readonly ResolvedDiffPair[];
+  readonly lengthRules: readonly ResolvedLengthRule[];
+  readonly matchGroups: readonly ResolvedMatchGroup[];
 }
 
 const DEFAULT_MIN_NECK_WIDTH_UM = 100;
 
 const isSmdPad = (item: ClearanceItem): boolean => item.kind === 'pad' && item.smd;
 
-/** The one lookup of clearances and widths, for router and verifier alike. */
-export function resolveRules(board: Board, options: RuleOptions = {}): Rules {
+/**
+ * The one lookup of clearances and widths, for router and verifier alike. Throws `RangeError` if an advanced rule names
+ * a net or pin that the board does not have, gives a length that is negative or a width that is not positive, or puts
+ * a net into two differential pairs or into both sides of one.
+ */
+export function resolveRules(board: Board, options: RuleOptions = {}, advanced: AdvancedRuleOptions = {}): Rules {
   const { clearance: defaultClearance, smdSmdClearance } = board.defaults;
   const classOf = (net: NetId): NetClass => {
     const found = board.classes[board.nets[net]?.classId ?? -1];
@@ -62,6 +160,8 @@ export function resolveRules(board: Board, options: RuleOptions = {}): Rules {
   const neck = override(options.minNeckWidth);
   const neckFloor = override(options.minimums?.width);
   const neckOf = (net: NetId): number => neck ?? Math.min(umToUnits(DEFAULT_MIN_NECK_WIDTH_UM), classOf(net).width);
+  const { creepageRules, diffPairs, lengthRules, matchGroups, pairWidths } = resolveAdvanced(board, advanced);
+  const outer = (layer: LayerId): boolean => layer === 0 || layer === board.layers.length - 1;
 
   return {
     required: (a, b) =>
@@ -71,11 +171,105 @@ export function resolveRules(board: Board, options: RuleOptions = {}): Rules {
     edgeClearance: (net) => edge ?? clearanceOf(net),
     holeClearance: (net) => hole ?? clearanceOf(net),
     minNeckWidth: (net) => (neckFloor === undefined ? neckOf(net) : Math.max(neckFloor, neckOf(net))),
-    wireWidth: (net) => classOf(net).width,
+    wireWidth: (net) => pairWidths.get(net) ?? classOf(net).width,
     viaDiameter: (net) => {
       const via = board.vias[classOf(net).via];
       if (via === undefined) throw new RangeError(`the class of net ${net} has no via`);
       return via.diameter;
     },
+    creepageRequired: (a, b, layer) => {
+      let required = 0;
+      if (a.net === null || b.net === null || a.net === b.net) return required;
+      for (const { netsA, netsB, clearance, outerLayersOnly } of creepageRules) {
+        if (outerLayersOnly && !outer(layer)) continue;
+        if ((netsA.has(a.net) && netsB.has(b.net)) || (netsB.has(a.net) && netsA.has(b.net))) required = Math.max(required, clearance);
+      }
+      return required;
+    },
+    allowStackedVias: advanced.allowStackedVias ?? true,
+    creepageRules,
+    diffPairs,
+    lengthRules,
+    matchGroups,
   };
 }
+
+function resolveAdvanced(board: Board, advanced: AdvancedRuleOptions) {
+  const netIds = new Map(board.nets.map(({ name, id }) => [name, id]));
+  const netOf = (name: string, path: string): NetId => {
+    const id = netIds.get(name);
+    if (id === undefined) throw new RangeError(`${path}: the board has no net "${name}"`);
+    return id;
+  };
+  const padOf = (pin: { readonly ref: string; readonly pin: string } | undefined, net: NetId, path: string): number | null => {
+    if (pin === undefined) return null;
+    const pad = board.pads.find(({ ref, pin: name }) => ref === pin.ref && name === pin.pin);
+    if (pad?.net !== net) throw new RangeError(`${path}: the net has no pin ${pin.ref}-${pin.pin}`);
+    return pad.id;
+  };
+
+  const creepageRules = (advanced.creepageRules ?? []).map((rule, index): ResolvedCreepageRule => {
+    const path = `creepageRules[${index}]`;
+    return {
+      netsA: new Set(rule.netsA.map((name) => netOf(name, path))),
+      netsB: new Set(rule.netsB.map((name) => netOf(name, path))),
+      clearance: lengthOf(rule.clearanceUm, `${path}.clearanceUm`),
+      outerLayersOnly: rule.outerLayersOnly ?? true,
+    };
+  });
+
+  const pairWidths = new Map<NetId, number>();
+  const paired = new Set<NetId>();
+  const diffPairs = (advanced.diffPairs ?? []).map((rule, index): ResolvedDiffPair => {
+    const path = `diffPairs[${index}]`;
+    const legs = [netOf(rule.positive, path), netOf(rule.negative, path)] as const;
+    const width = optionalLengthOf(rule.widthUm, `${path}.widthUm`);
+    if (width === 0) throw new RangeError(`${path}.widthUm must be a positive length in µm, not ${rule.widthUm}`);
+    for (const net of legs) {
+      if (paired.has(net)) throw new RangeError(`${path}: net "${board.nets[net]?.name}" is already in a differential pair`);
+      paired.add(net);
+      if (width !== null) pairWidths.set(net, width);
+    }
+    return {
+      name: rule.name ?? null,
+      positive: legs[0],
+      negative: legs[1],
+      gap: lengthOf(rule.gapUm, `${path}.gapUm`),
+      width,
+      maxUncoupledLength: optionalLengthOf(rule.maxUncoupledLengthUm, `${path}.maxUncoupledLengthUm`),
+      maxSkew: optionalLengthOf(rule.maxSkewUm, `${path}.maxSkewUm`),
+    };
+  });
+
+  const lengthRules = (advanced.lengthRules ?? []).map((rule, index): ResolvedLengthRule => {
+    const path = `lengthRules[${index}]`;
+    const net = netOf(rule.net, path);
+    return {
+      net,
+      min: optionalLengthOf(rule.minUm, `${path}.minUm`),
+      max: optionalLengthOf(rule.maxUm, `${path}.maxUm`),
+      fromPad: padOf(rule.fromPin, net, `${path}.fromPin`),
+      toPad: padOf(rule.toPin, net, `${path}.toPin`),
+    };
+  });
+
+  const matchGroups = (advanced.matchGroups ?? []).map((rule, index): ResolvedMatchGroup => {
+    const path = `matchGroups[${index}]`;
+    return {
+      name: rule.name,
+      nets: rule.nets.map((name) => netOf(name, path)),
+      tolerance: lengthOf(rule.toleranceUm, `${path}.toleranceUm`),
+      target: optionalLengthOf(rule.targetUm, `${path}.targetUm`),
+    };
+  });
+
+  return { creepageRules, diffPairs, lengthRules, matchGroups, pairWidths };
+}
+
+/** A length in µm, in units. Throws `RangeError` unless it is finite and not negative. */
+function lengthOf(um: number, path: string): number {
+  if (!(Number.isFinite(um) && um >= 0)) throw new RangeError(`${path} must be a length in µm that is not negative, not ${um}`);
+  return umToUnits(um);
+}
+
+const optionalLengthOf = (um: number | undefined, path: string): number | null => (um === undefined ? null : lengthOf(um, path));
