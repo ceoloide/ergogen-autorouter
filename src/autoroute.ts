@@ -55,12 +55,12 @@ const DEFAULT_MAX_LATTICE_NODES = 24e6;
  * then missing from the result.
  *
  * Rejects with `DsnParseError`, `UnsupportedBoardError`, a `RangeError` if `maxLatticeNodes` is below the number of
- * routable layers, or a `DOMException` named `AbortError` if `signal` is aborted.
+ * routable layers or a rule option cannot apply, or a `DOMException` named `AbortError` if `signal` is aborted.
  */
 export async function autoroute(dsn: string, options: AutorouteOptions = {}): Promise<AutorouteResult> {
   const clock = startClock(options.signal);
   await clock.checkpoint();
-  const { board, diagnostics: warnings } = loadBoard(dsn);
+  const { board, diagnostics: warnings } = loadBoard(dsn, options);
   const session = createRouteSession(board, resolveRules(board, options), netConnectivity(board, EMPTY_WIRING), {
     seed: options.seed ?? DEFAULT_SEED,
     maxPasses: options.maxPasses ?? DEFAULT_MAX_PASSES,

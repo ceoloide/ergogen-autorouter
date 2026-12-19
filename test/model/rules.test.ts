@@ -94,6 +94,14 @@ describe('widths and vias', () => {
     expect([SIG, PWR, THIN].map((net) => rules.minNeckWidth(net))).toEqual([1275, 1275, 1275]);
     expect(rules.wireWidth(SIG)).toBe(2000);
   });
+
+  it('minimums.width floors the minimum neck width, given or not', () => {
+    const floored = resolveRules(board, { minimums: { width: 150 } });
+    expect([SIG, PWR, THIN].map((net) => floored.minNeckWidth(net))).toEqual([1500, 1500, 1500]);
+    expect(resolveRules(board, { minNeckWidth: 120, minimums: { width: 110 } }).minNeckWidth(SIG)).toBe(1200);
+    expect(resolveRules(board, { minNeckWidth: 100, minimums: { width: 110 } }).minNeckWidth(SIG)).toBe(1100);
+    expect(resolveRules(board, { minimums: { clearance: 500 } }).minNeckWidth(THIN)).toBe(800);
+  });
 });
 
 it('a net that the board does not have is an error, not a default', () => {

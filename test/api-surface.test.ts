@@ -9,6 +9,7 @@ import type {
   AutorouterClient,
   Diagnostic,
   DsnDocument,
+  NetClassRule,
   Request,
   Response,
   RouteProgress,
@@ -58,6 +59,17 @@ interface SpecRuleOptions {
   holeClearance?: number;
   minNeckWidth?: number;
 }
+// The net-class overrides of M7, all optional, so that a Phase 1 caller is unaffected.
+interface SpecNetClassRule {
+  width?: number;
+  clearance?: number;
+  via?: { diameter: number; drill: number };
+}
+interface SpecM7RuleOptions extends SpecRuleOptions {
+  allNetClasses?: SpecNetClassRule;
+  netClasses?: Readonly<Record<string, SpecNetClassRule>>;
+  minimums?: { width?: number; clearance?: number; viaDiameter?: number; viaDrill?: number };
+}
 interface SpecAutorouteOptions extends SpecRuleOptions {
   seed?: number;
   maxPasses?: number;
@@ -91,11 +103,17 @@ type SpecResponse =
 
 describe('types of ARCHITECTURE §3.6', () => {
   it('the option shapes are assignable to the exported types, and the other way round', () => {
-    expectTypeOf<SpecRuleOptions>().toEqualTypeOf<RuleOptions>();
+    expectTypeOf<SpecRuleOptions>().toExtend<RuleOptions>();
+    expectTypeOf<RuleOptions>().toExtend<SpecRuleOptions>();
     expectTypeOf<SpecAutorouteOptions>().toExtend<AutorouteOptions>();
     expectTypeOf<AutorouteOptions>().toExtend<SpecAutorouteOptions>();
     expectTypeOf<SpecSerializableOptions>().toExtend<SerializableOptions>();
     expectTypeOf<SerializableOptions>().toExtend<SpecSerializableOptions>();
+  });
+
+  it('the rule options are the Phase 1 options plus the overrides of M7', () => {
+    expectTypeOf<SpecM7RuleOptions>().toEqualTypeOf<RuleOptions>();
+    expectTypeOf<SpecNetClassRule>().toEqualTypeOf<NetClassRule>();
   });
 
   it('the exported result is assignable to the result shape', () => {

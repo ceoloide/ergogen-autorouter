@@ -1,6 +1,14 @@
 import { umToUnits } from '../geom/units.js';
 import type { Board, NetClass, NetId } from './board.js';
 
+/** The rules of a net class, in µm. Each given field replaces the value of the DSN. */
+export interface NetClassRule {
+  width?: number;
+  clearance?: number;
+  /** A through via. Its padstack is named `Via[0-<n-1>]_<diameter>:<drill>_um`. */
+  via?: { diameter: number; drill: number };
+}
+
 /** Overrides in µm. */
 export interface RuleOptions {
   /** To the outline and to cutouts. Default: the clearance of the net's class. */
@@ -9,6 +17,15 @@ export interface RuleOptions {
   holeClearance?: number;
   /** The narrowest wire that may leave a pad. Default: 100 µm, or the width of the net's class if that is less. */
   minNeckWidth?: number;
+  /** For every class, and for copper without a net. */
+  allNetClasses?: NetClassRule;
+  /** By DSN class name. Wins over `allNetClasses` field by field. */
+  netClasses?: Readonly<Record<string, NetClassRule>>;
+  /**
+   * Floors under the rules of every class, given or from the DSN. `width` also floors `minNeckWidth`. The drill of a
+   * via from the DSN is only known if its padstack name carries it.
+   */
+  minimums?: { width?: number; clearance?: number; viaDiameter?: number; viaDrill?: number };
 }
 
 export type ClearanceItem =
@@ -43,6 +60,8 @@ export function resolveRules(board: Board, options: RuleOptions = {}): Rules {
   const edge = override(options.edgeClearance);
   const hole = override(options.holeClearance);
   const neck = override(options.minNeckWidth);
+  const neckFloor = override(options.minimums?.width);
+  const neckOf = (net: NetId): number => neck ?? Math.min(umToUnits(DEFAULT_MIN_NECK_WIDTH_UM), classOf(net).width);
 
   return {
     required: (a, b) =>
@@ -51,7 +70,7 @@ export function resolveRules(board: Board, options: RuleOptions = {}): Rules {
         : Math.max(clearanceOf(a.net), clearanceOf(b.net)),
     edgeClearance: (net) => edge ?? clearanceOf(net),
     holeClearance: (net) => hole ?? clearanceOf(net),
-    minNeckWidth: (net) => neck ?? Math.min(umToUnits(DEFAULT_MIN_NECK_WIDTH_UM), classOf(net).width),
+    minNeckWidth: (net) => (neckFloor === undefined ? neckOf(net) : Math.max(neckFloor, neckOf(net))),
     wireWidth: (net) => classOf(net).width,
     viaDiameter: (net) => {
       const via = board.vias[classOf(net).via];
