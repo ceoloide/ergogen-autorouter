@@ -89,9 +89,10 @@ export function arcThrough(start: FinePoint, mid: FinePoint, end: FinePoint, tol
   return center === null || flat ? [start, end] : flattenArc(center, start, end, tolerance, mid);
 }
 
-/** The vertices of a full circle, starting at `start`, without the closing one. */
+/** The vertices of a full circle, starting at `start`, without the closing one: just `start` if the circle has no radius. */
 export function circlePoints(center: FinePoint, start: FinePoint, tolerance: number): FinePoint[] {
   const { x, y } = sub(start, center);
+  if (x === 0 && y === 0) return [start];
   const quarter = [start, { x: center.x - y, y: center.y + x }, { x: center.x - x, y: center.y - y }, { x: center.x + y, y: center.y - x }];
   return quarter.flatMap((from, index) => flattenArc(center, from, quarter[(index + 1) % 4] ?? start, tolerance).slice(0, -1));
 }

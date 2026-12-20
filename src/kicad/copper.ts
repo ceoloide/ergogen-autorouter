@@ -28,11 +28,40 @@ const STRAIGHTEN = 100;
 const SNAP = 1 + CHORD_TOLERANCE;
 
 /**
- * Bounds of KiCad 10's stroke font, measured from its copper: no character is wider than 1.35 times the font width.
+ * The advance of each printable ASCII character in KiCad 10's stroke font, in font widths, as measured from its copper
+ * and rounded up to the next hundredth. A line's copper lies within the sum of its advances, laid out as `(justify …)`
+ * says, widened at each end by the stroke and `INK_MARGIN` font widths (0.13 measured). Any other character, which is
+ * warned of, takes `OTHER_ADVANCE`, more than any measured: a CJK character advances 1.43 font widths.
+ */
+const ADVANCES: readonly (readonly [number, string])[] = [
+  [0.39, '`'],
+  [0.48, "!',.:;Iij"],
+  [0.53, 'l'],
+  [0.58, '^ft'],
+  [0.62, 'r'],
+  [0.67, '()[\\]{}'],
+  [0.72, '~'],
+  [0.77, ' "*JT_vy'],
+  [0.81, 'Lksxz'],
+  [0.86, '?AFVYce'],
+  [0.91, 'Eabdghnopqu'],
+  [0.96, '$0123456789SXZ|'],
+  [1, '#BCDGKPR'],
+  [1.05, '/HNOQUw'],
+  [1.15, '%MW'],
+  [1.24, '&+-<=>'],
+  [1.29, '@'],
+  [1.34, 'm'],
+];
+const ADVANCE = new Map(ADVANCES.flatMap(([advance, characters]) => [...characters].map((character) => [character, advance] as const)));
+const OTHER_ADVANCE = 1.5;
+const INK_MARGIN = 0.15;
+/** The stroke of a text without `(thickness …)`: KiCad 10 draws a fifth of the font width if bold, an eighth if not. */
+const DEFAULT_THICKNESS = 1 / 5;
+/**
  * Lines are 1.61 times the font height apart, and the line of a centred text, an overbar included, reaches 0.93 times
  * the height above its position; `LINE_HEIGHT` times the height per line, centred, holds both, with room to spare.
  */
-const CHARACTER_WIDTH = 1.4;
 const LINE_HEIGHT = 2;
 
 const fine = (text: Dec): number => decimalToFine(text, UNITS_PER_MM);
@@ -66,6 +95,17 @@ export function copperKeepouts(pcb: KicadPcb, clearance: number): { keepouts: Co
         message: `${what} has the net "${graphic.net}", but is kept out as copper of no net`,
         path,
       });
+    }
+    if (graphic.kind === 'text') {
+      const unmeasured = unmeasuredText(graphic.text);
+      if (unmeasured !== undefined) {
+        diagnostics.push({
+          severity: 'warning',
+          code: 'kicad-copper-text-unmeasured',
+          message: `${what} has ${unmeasured}, so its copper may reach beyond the box it is kept out by`,
+          path,
+        });
+      }
     }
     const pieces = graphic.kind === 'text' ? [textBox(graphic, toBoard, inFootprint)] : graphicPieces(graphic, toBoard);
     if (typeof pieces === 'string') {
@@ -167,23 +207,41 @@ function graphicPieces(graphic: Exclude<KicadCopperGraphic, KicadText>, toBoard:
 }
 
 /**
- * A box that holds the text in KiCad's stroke font. Lines are as wide as their characters at most and stacked around
- * the text's position; a line runs from the position by `(justify …)`, the other way if mirrored. Where KiCad may turn
- * or mirror the text otherwise (keep upright, a mirrored text at an angle, any text of a footprint), the box reaches to
- * both sides; vertically it does unless the text is centred. KiCad 10 draws the copper of a knockout text beyond its
- * characters by at most the larger of a ninth of the font height and a third of its thickness, as measured; the box of
- * one is grown by a quarter of the height and half the thickness, which is more than either.
+ * What may make the copper of a text wider than its box: a text variable, which KiCad replaces by its value, a tab,
+ * which reaches to the next tab stop, or a character whose advance was not measured. Undefined if none.
+ */
+function unmeasuredText(text: string): string | undefined {
+  const found = [
+    ...(/\$\{[^}]*\}/.test(text) ? ['a text variable'] : []),
+    ...(text.includes('\t') ? ['a tab'] : []),
+    ...([...text].some((character) => character !== '\n' && character !== '\t' && !ADVANCE.has(character)) ? ['a character other than printable ASCII'] : []),
+  ];
+  return found.length === 0 ? undefined : found.join(' and ');
+}
+
+/**
+ * A box that holds the text in KiCad's stroke font. Lines are as wide as their characters' advances, plus the ink
+ * margin, and stacked around the text's position; a line runs from the position by `(justify …)`, the other way if
+ * mirrored. Where KiCad may turn or mirror the text otherwise (keep upright, a mirrored text at an angle, any text of a
+ * footprint), the box reaches to both sides; vertically it does unless the text is centred. KiCad 10 draws the copper
+ * of a knockout text beyond its characters by at most the larger of a ninth of the font height and a third of its
+ * thickness, as measured; the box of one is grown by a quarter of the height and half the thickness, which is more
+ * than either.
  */
 function textBox(text: KicadText, toBoard: ToBoard, inFootprint: boolean): Piece {
   const lines = text.text.split('\n');
-  const thickness = fine(text.thickness ?? '0');
-  const width = Math.max(...lines.map((line) => [...line].length)) * CHARACTER_WIDTH * fine(text.width) + thickness;
+  const fontWidth = fine(text.width);
+  const thickness = text.thickness === undefined ? DEFAULT_THICKNESS * fontWidth : fine(text.thickness);
+  // How far the ink may reach beyond the advances at either end of a line.
+  const margin = thickness + INK_MARGIN * fontWidth;
+  const advances = (line: string): number => [...line].reduce((sum, character) => sum + (ADVANCE.get(character) ?? OTHER_ADVANCE), 0);
+  const width = Math.max(...lines.map(advances)) * fontWidth + 2 * margin;
   const height = lines.length * LINE_HEIGHT * fine(text.height) + thickness;
   const angle = ((Number(text.at.angle ?? '0') % 360) + 360) % 360;
   const mirror = text.justify.includes('mirror');
   const turnable = inFootprint || (angle > 90 && angle <= 270) || (mirror && angle !== 0 && angle !== 180);
   const forward = text.justify.includes('right') === mirror;
-  let [left, right] = text.justify.includes('left') || text.justify.includes('right') ? (forward ? [-thickness, width] : [-width, thickness]) : [-width / 2, width / 2];
+  let [left, right] = text.justify.includes('left') || text.justify.includes('right') ? (forward ? [-margin, width - margin] : [margin - width, margin]) : [-width / 2, width / 2];
   if (turnable) [left, right] = [-Math.max(-left, right), Math.max(-left, right)];
   const centred = !text.justify.includes('top') && !text.justify.includes('bottom');
   let [bottom, top] = centred ? [-height / 2, height / 2] : [-height, height];

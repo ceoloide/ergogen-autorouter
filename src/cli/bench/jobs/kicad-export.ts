@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeDsn } from '../../../dsn/write.js';
-import { pointSkeletonDistance } from '../../../geom/distance.js';
+import { contains, pointSkeletonDistance } from '../../../geom/distance.js';
 import { buildGridIndex } from '../../../geom/grid-index.js';
 import { type Point, cross } from '../../../geom/point.js';
 import { type BBox, type Shape, bbox } from '../../../geom/shapes.js';
@@ -97,10 +97,13 @@ export function run({ dsnPath, args }: BoardJob): KicadExportResult {
 
   const ours = loadBoard(writeDsn(exported.document)).board;
   const reference = loadBoard(openCorpusFile([root], dsnPath)).board;
-  const curved = new Set(parsed.pcb.footprints.flatMap((footprint) => footprintPads(footprint).pins.filter((pin) => pin.curved).map(({ name }) => `${footprint.ref}\u0000${name}`)));
+  const exportedPads = parsed.pcb.footprints.map((footprint) => ({ ref: footprint.ref, ...footprintPads(footprint) }));
+  const curved = new Set(exportedPads.flatMap(({ ref, pins }) => pins.filter((pin) => pin.curved).map(({ name }) => `${ref}\u0000${name}`)));
+  // The pins of unplated pads with copper beyond their drill, which the export drills and the reference does not.
+  const drilled = new Set(exportedPads.flatMap(({ ref, pins, holes }) => pins.filter(({ pad }) => holes.some((hole) => hole.pad === pad)).map(({ name }) => `${ref}\u0000${name}`)));
   const project = readProject(root, pcbPath, ours.layers.length);
   const enlargement = Number.parseInt(reference.host.version ?? '0', 10) >= 10 ? (project?.holeClearance ?? HOLE_ENLARGEMENT) : 0;
-  const compare = new Comparison(ours, reference, (pad) => curved.has(`${pad.ref}\u0000${pad.pin}`), enlargement, project);
+  const compare = new Comparison(ours, reference, (pad) => curved.has(`${pad.ref}\u0000${pad.pin}`), (pad) => drilled.has(`${pad.ref}\u0000${pad.pin}`), enlargement, project);
   compare.all(warnings['kicad-outline-missing'] !== undefined);
 
   const ourRules: RuleOptions = enlargement === 0 ? {} : { holeClearance: (ours.defaults.clearance + enlargement) / 10 };
@@ -250,6 +253,8 @@ class Comparison {
     private readonly ours: Board,
     private readonly reference: Board,
     private readonly isCurved: (pad: Pad) => boolean,
+    /** Whether our pad is an unplated pad with copper beyond its drill, which only our board has a hole for. */
+    private readonly isDrilled: (pad: Pad) => boolean,
     /** How much larger the reference writes the radius of an unplated hole. */
     private readonly enlargement: number,
     private readonly project: Project | undefined,
@@ -371,25 +376,32 @@ class Comparison {
     return slotHoles;
   }
 
-  /** Same centres; the reference's radius is ours plus the enlargement of KiCad 10 (B12). */
+  /**
+   * Same centres; the reference's radius is ours plus the enlargement of KiCad 10 (B12). The reference writes an unplated
+   * pad with copper beyond its drill as that copper alone, so our hole without a counterpart centred in the copper of such
+   * a pad is its drill.
+   */
   private holes(slotHoles: ReadonlySet<number>): void {
     const { ours, reference, enlargement } = this;
     const centre = (shape: Shape): Point => (shape.skeleton.kind === 'point' ? shape.skeleton.at : { x: NaN, y: NaN });
     const unmatched = new Set(reference.holes.map((_, index) => index));
+    let drills = 0;
     ours.holes.forEach(({ shape }, index) => {
       if (slotHoles.has(index)) return;
       const match = [...unmatched].find((other) => {
         const theirs = reference.holes[other]?.shape;
         return theirs !== undefined && near(centre(theirs), centre(shape), EXACT) && Math.abs(theirs.radius - shape.radius - enlargement) <= 1;
       });
-      if (match === undefined) this.mismatch('holes', `the hole of radius ${shape.radius / 10} µm at ${mm(centre(shape))} has no counterpart`);
-      else unmatched.delete(match);
+      if (match !== undefined) unmatched.delete(match);
+      else if (ours.pads.some((pad) => this.isDrilled(pad) && pad.copper.some((copper) => contains(copper.shape, centre(shape))))) drills++;
+      else this.mismatch('holes', `the hole of radius ${shape.radius / 10} µm at ${mm(centre(shape))} has no counterpart`);
     });
     for (const index of unmatched) {
       const shape = reference.holes[index]?.shape;
       if (shape !== undefined) this.mismatch('holes', `the reference's hole of radius ${shape.radius / 10} µm at ${mm(centre(shape))} has no counterpart`);
     }
-    this.count('holes', ours.holes.length - slotHoles.size);
+    this.count('holes', ours.holes.length - slotHoles.size - drills);
+    this.count('drills of unplated pads with copper', drills);
   }
 
   /** Two-point segments and vias one to one, by net, layer, and width or padstack, with ends within 1 µm (B20). */

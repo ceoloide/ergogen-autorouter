@@ -201,10 +201,11 @@ The only version that is verified to read the routed board is KiCad 10.0.9. Both
 
 - Pads: circles, ovals, rectangles, rounded and chamfered rectangles, and custom pads of polygons, which keep their exact shape, also when it is concave. Pads with no copper, such as paste-only pads, are left out.
 - The board outline is made of the Edge.Cuts graphics of the board and its footprints. A closed loop that lies in no other is a ring of the boundary; a loop inside a ring is a cutout. Arcs and circles are flattened to within 1 µm. A board with no Edge.Cuts is exported without a boundary and one `kicad-outline-missing` warning; the router then keeps to the area around the board's contents.
-- An unplated pad whose copper lies within its hole is a hole of the drill's size. The DSN export of KiCad 10 enlarges each hole by the board's hole clearance; here `holeClearance` does that, so it is not counted twice. An unplated pad with copper beyond its hole is a pin without a net.
+- An unplated pad whose copper lies within its hole is a hole of the drill's size. The DSN export of KiCad 10 enlarges each hole by the board's hole clearance; here `holeClearance` does that, so it is not counted twice. An unplated pad with copper beyond its hole is a pin without a net, and its drill a hole of the drill's size through every layer, as KiCad 10 drills it.
 - Tracks and vias: a group of tracks and vias that touch each other and touch the pads of exactly one net gets that net, whatever net it is tagged with, as KiCad 10 does when it loads the board. One `kicad-track-net-from-pad` warning gives the number of items that this changed. The `.kicad_pcb` itself is not rewritten.
+- Copper graphics and texts belong to no net: each is a keep-out of its copper grown by the net class's clearance. A text's copper is bounded by a box of its characters' advances in KiCad 10's stroke font, as measured from KiCad 10's copper, plus the stroke. A text with a text variable, a tab or a character other than printable ASCII may reach beyond that box: one `kicad-copper-text-unmeasured` warning each. A graphic with a net is kept out like the others, with a `kicad-copper-graphic-net` warning.
 - Zones: a zone with a net is a plane on each of its copper layers. A rule area that forbids tracks is a keep-out, and one that forbids only vias is a via keep-out. Boards of 1 to 4 copper layers are exported, and a layer of type `power` stays one.
-- Whatever cannot be exported is an error, never left out: `kicad-arc-track-unsupported` (arc tracks), `kicad-via-unsupported` (blind, buried and micro vias), `kicad-pad-unsupported` (such as trapezoid pads), `kicad-layers-unsupported` (more than 4 copper layers), `kicad-zone-unsupported`, `kicad-outline-open`, `kicad-outline-unsupported`, `kicad-duplicate-reference` and `kicad-name-unwritable`.
+- Whatever cannot be exported is an error, never left out: `kicad-arc-track-unsupported` (arc tracks), `kicad-via-unsupported` (blind, buried and micro vias), `kicad-pad-unsupported` (such as trapezoid pads), `kicad-layers-unsupported` (more than 4 copper layers), `kicad-zone-unsupported`, `kicad-copper-graphic-unsupported` (such as a Bézier curve of other than 4 points), `kicad-outline-open`, `kicad-outline-unsupported`, `kicad-duplicate-reference` and `kicad-name-unwritable`.
 
 ### Import
 
@@ -239,7 +240,7 @@ KiCad DRC with the same `.kicad_dru` checks what is not enforced.
 
 ### Limits
 
-- Clearance from copper to the hole of a pad that has copper, plated or unplated, is not checked: a DSN has no drill size for such a pad. On Ergogen boards the pad's own copper keeps tracks farther away than the hole clearance; KiCad DRC checks it. A `.kicad_dru` rule on those holes is `not-enforced` or `partial`, with a warning.
+- Clearance from copper to the hole of a plated pad is not checked: a DSN has no drill size for such a pad. On Ergogen boards the pad's own copper keeps tracks farther away than the hole clearance; KiCad DRC checks it. A `.kicad_dru` rule on those holes is `not-enforced` or `partial`, with a warning. The drill of an unplated pad is a hole whether the pad has copper or not, so `holeClearance` holds for it.
 - No arc tracks, no blind, buried or micro vias, at most 4 copper layers.
 
 ## CLI
@@ -268,7 +269,7 @@ The rule flags are `--rules <file.json>`, a `RuleOptions` object as JSON with le
 ```sh
 pnpm bench route --set parity --pcbench-dir "$PCBENCH_DIR"
 pnpm bench route --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --board corney-island-wired --edge-clearance 500 --hole-clearance 280 --repeat 2 --via-worker
-pnpm bench kicad-export --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --ergogen-set all --variant both
+pnpm bench kicad-export --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --ergogen-set required --variant both
 pnpm bench kicad-roundtrip --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --ergogen-set required --variant both --dru --repeat 2
 ```
 

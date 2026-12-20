@@ -21,9 +21,15 @@ export type PadExport =
   /** It has no copper and no hole, such as a paste-only pad. */
   | { readonly kind: 'none' }
   | { readonly kind: 'hole'; readonly circles: readonly PadHole[] }
-  /** `curved` if some of the copper is round: a circle, an oval, a rounded corner or an arc. */
-  | { readonly kind: 'copper'; readonly shapes: readonly PadCopper[]; readonly curved: boolean }
+  /**
+   * `curved` if some of the copper is round: a circle, an oval, a rounded corner or an arc. `holes` covers the drill of
+   * an unplated pad whose copper reaches beyond it, which KiCad drills through the copper; none for a plated pad.
+   */
+  | { readonly kind: 'copper'; readonly shapes: readonly PadCopper[]; readonly curved: boolean; readonly holes: readonly PadHole[] }
   | { readonly kind: 'unsupported'; readonly reason: string };
+
+/** The copper of a pad's shape, before its drill is known. */
+type ShapeCopper = { readonly kind: 'copper'; readonly shapes: readonly PadCopper[]; readonly curved: boolean } | { readonly kind: 'unsupported'; readonly reason: string };
 
 /** How much a circle may reach beyond the slot that a row of them covers, in units: 5 µm, half the bench tolerance. */
 const SLOT_EXCESS = 50;
@@ -33,28 +39,31 @@ const ORIGIN: FinePoint = { x: 0, y: 0 };
 
 /**
  * The copper of a pad, or its hole if it is an unplated pad whose copper lies within the hole (B18): it has no copper
- * layer, or it is a circle or an oval no larger than its drill either way. Plated drills are not exported. The copper
- * is moved by the drill's offset, which KiCad writes as that of the pad's shape from the pad's position, where the hole
- * stays.
+ * layer, or it is a circle or an oval no larger than its drill either way. An unplated pad whose copper reaches beyond
+ * its drill is its copper and its hole. Plated drills are not exported. The copper is moved by the drill's offset,
+ * which KiCad writes as that of the pad's shape from the pad's position, where the hole stays.
  */
 export function exportPad(pad: KicadPad): PadExport {
   const drillOffset = pad.drill?.offset;
   const centered = drillOffset === undefined || (fine(drillOffset.x) === 0 && fine(drillOffset.y) === 0);
+  let holes: readonly PadHole[] = [];
   if (pad.type === 'np_thru_hole') {
     const { drill } = pad;
     // `(drill (offset x y))` alone has no hole.
     if (drill === undefined || fine(drill.width) <= 0) return { kind: 'unsupported', reason: 'an unplated pad without a drill' };
     const drillWidth = fine(drill.width);
     const drillHeight = fine(drill.height ?? drill.width);
+    holes = holeCircles(ORIGIN, drillWidth, drill.oval ? drillHeight : drillWidth);
     const isRound = pad.shape === 'circle' || pad.shape === 'oval';
     const withinHole = pad.copper.length === 0 || (centered && isRound && fine(pad.size.x) <= drillWidth && fine(pad.size.y) <= drillHeight);
-    if (withinHole) return { kind: 'hole', circles: holeCircles(ORIGIN, drillWidth, drill.oval ? drillHeight : drillWidth) };
+    if (withinHole) return { kind: 'hole', circles: holes };
   }
   if (pad.copper.length === 0) return { kind: 'none' };
   const copper = padCopper(pad);
-  if (copper.kind !== 'copper' || centered) return copper;
+  if (copper.kind !== 'copper') return copper;
+  if (centered) return { ...copper, holes };
   const by = { x: fine(drillOffset.x), y: fine(drillOffset.y) };
-  return { ...copper, shapes: copper.shapes.map((shape) => moved(shape, by)) };
+  return { ...copper, shapes: copper.shapes.map((shape) => moved(shape, by)), holes };
 }
 
 function moved(shape: PadCopper, by: FinePoint): PadCopper {
@@ -85,7 +94,7 @@ function holeCircles(center: FinePoint, width: number, height: number): PadHole[
   });
 }
 
-function padCopper(pad: KicadPad): PadExport {
+function padCopper(pad: KicadPad): ShapeCopper {
   const width = fine(pad.size.x);
   const height = fine(pad.size.y);
   switch (pad.shape) {
@@ -124,7 +133,7 @@ function rectangle(width: number, height: number): PadCopper {
  * A rectangle whose corners are rounded by `roundrect_rratio` times its smaller side, except those that
  * `(chamfer …)` cuts by `chamfer_ratio` times that side.
  */
-function roundRect(pad: KicadPad, width: number, height: number): PadExport {
+function roundRect(pad: KicadPad, width: number, height: number): ShapeCopper {
   const side = Math.min(width, height);
   // KiCad keeps both ratios at most 1/2.
   const ratio = (text: Dec | undefined): number => Math.min(0.5, Math.max(0, Number(text ?? '0')));
@@ -163,7 +172,7 @@ function roundRect(pad: KicadPad, width: number, height: number): PadExport {
  * The anchor of a custom pad and the copper of each of its primitives: a polygon, rectangle or circle filled, outlined
  * by its stroke, or both; a line, arc or Bézier curve by its stroke.
  */
-function custom(pad: KicadPad, width: number, height: number): PadExport {
+function custom(pad: KicadPad, width: number, height: number): ShapeCopper {
   const anchor: PadCopper = pad.anchor === 'rect' ? rectangle(width, height) : { kind: 'circle', center: ORIGIN, diameter: width };
   const shapes: PadCopper[] = [anchor];
   let curved = anchor.kind === 'circle';
@@ -203,6 +212,8 @@ function primitiveCopper(primitive: KicadGraphic): { shapes: PadCopper[]; curved
       const center = local(primitive.center);
       const end = local(primitive.end);
       const radius = Math.sqrt((end.x - center.x) ** 2 + (end.y - center.y) ** 2);
+      // A circle of no radius and no stroke has no copper.
+      if (radius === 0 && stroke <= 0) return { shapes: [], curved: false };
       // A stroke at least as wide as the circle covers its inside too.
       if (filled || stroke >= 2 * radius) return { shapes: [{ kind: 'circle', center, diameter: 2 * radius + stroke }], curved: true };
       return { shapes: strokeOf(circlePoints(center, end, CHORD_TOLERANCE), true), curved: true };

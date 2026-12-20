@@ -180,8 +180,8 @@ Evidence for the first two rows: on 116 of 133 boards the count of named-layer k
 | Rule | Why | Parity boards affected |
 |---|---|---|
 | A net-less pad whose copper intersects copper of exactly one net belongs to that net | Overlapping copper is one conductor | 169 pads on 19 boards |
-| A hole or cutout that intersects the pad copper of exactly one net does not obstruct that net | It is that pad's own drill or slot | 63 holes on 10 boards; cutouts on 3 |
-| A rule area that contains the centre of a connected pad on its layer is not enforced on that layer | The pad cannot be reached otherwise | 8 of 222 rule areas, on 6 boards |
+| A hole or cutout that intersects the pad copper of exactly one net, and lies in it (a hole with its centre in that copper, a cutout with all its corners), does not obstruct that net | It is that pad's own drill or slot. KiCad writes an unplated hole wider than its drill by the clearance, so a hole beside a pad can meet the pad without being its drill | 63 holes on 10 boards; cutouts on 3 |
+| A rule area that contains the centre of a connected pad (a pad of a net with at least two pads and input vias together) on its layer is not enforced on that layer | The pad cannot be reached otherwise | 8 of 222 rule areas, on 6 boards |
 | The outline is enforced only if every connected pad centre lies inside it | Otherwise the outline is not the routing limit | 2 boards |
 
 On Corney none of the four triggers.
@@ -361,7 +361,7 @@ Prototype census of all 143,038 terminals on the 996 parity boards:
 **Shape.** One internal function, `verifyBoard(board, wiring, rules)`. Two public wrappers feed it: `verifySes(dsn, ses)` takes router output, and `verifyDsn(dsn)` takes a DSN's own `(wiring …)`, including vias. The second is how PCBench's routed references and partially routed inputs are checked.
 
 **Checks.**
-1. **Connectivity.** Union-find per net over pads, wires, vias and planes. Two same-net items are connected when their copper intersects on a shared layer; an item joins its plane the same way. Unrouted connections is the sum over nets of (components that contain a pin − 1).
+1. **Connectivity.** Union-find per net over pads, wires, vias and planes. Two same-net items are connected when their copper intersects on a shared layer; an item joins its plane the same way. Unrouted connections is the sum over nets of (components that contain a pin or an input via − 1).
 2. **Clearance and shorts.** Every different-net copper pair on a shared layer with gap below `required(a, b)`. A gap of zero or less is a short.
 3. **Edge, hole and rule area.** Wires and vias against the enforced outline and cutouts, holes, and enforced rule areas, after the §3.2 normalisations.
 4. **Router output structure.** Applied to router items only:

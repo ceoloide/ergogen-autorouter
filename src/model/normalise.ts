@@ -138,9 +138,14 @@ function exemptOwnOpenings(board: Board, warn: Warn): Board {
   };
 }
 
-/** The pads that a wire may have to reach: those of a net with at least two. */
-function connectedPads({ pads, nets }: Board): Pad[] {
-  return pads.filter(({ net }) => net !== null && (nets[net]?.pads.length ?? 0) >= 2);
+/**
+ * The pads that a wire may have to reach: those of a net with at least two pads and input vias together, as each of them
+ * needs connecting (`needsConnection`).
+ */
+function connectedPads({ pads, nets, wiring }: Board): Pad[] {
+  const inputVias = nets.map(() => 0);
+  for (const { net } of wiring.vias) if (net !== null) inputVias[net] = (inputVias[net] ?? 0) + 1;
+  return pads.filter(({ net }) => net !== null && (nets[net]?.pads.length ?? 0) + (inputVias[net] ?? 0) >= 2);
 }
 
 /** A rule area over the centre of a connected pad would make the pad unreachable. */

@@ -72,7 +72,7 @@ export interface ExportedPin {
   readonly curved: boolean;
 }
 
-/** How the pads of a footprint are exported: as pins, as holes, or not at all. */
+/** How the pads of a footprint are exported: as pins, as holes, as both (an unplated pad with copper), or not at all. */
 export function footprintPads(footprint: KicadFootprint): {
   pins: ExportedPin[];
   holes: { pad: KicadPad; circles: readonly PadHole[] }[];
@@ -91,6 +91,7 @@ export function footprintPads(footprint: KicadFootprint): {
       for (let k = 1; names.has(name); k++) name = `${pad.number}@${k}`;
       names.add(name);
       pins.push({ pad, name, shapes: exported.shapes, curved: exported.curved });
+      if (exported.holes.length > 0) holes.push({ pad, circles: exported.holes });
     }
   }
   return { pins, holes, unsupported };
