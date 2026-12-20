@@ -56,7 +56,10 @@ const ADVANCES: readonly (readonly [number, string])[] = [
 const ADVANCE = new Map(ADVANCES.flatMap(([advance, characters]) => [...characters].map((character) => [character, advance] as const)));
 const OTHER_ADVANCE = 1.5;
 const INK_MARGIN = 0.15;
-/** The stroke of a text without `(thickness …)`: KiCad 10 draws a fifth of the font width if bold, an eighth if not. */
+/**
+ * The stroke of a text without `(thickness …)`, or with one of 0: KiCad 10 draws a fifth of the font width if bold, an
+ * eighth if not. Bold is not read, so this takes the wider.
+ */
 const DEFAULT_THICKNESS = 1 / 5;
 /**
  * Lines are 1.61 times the font height apart, and the line of a centred text, an overbar included, reaches 0.93 times
@@ -231,7 +234,8 @@ function unmeasuredText(text: string): string | undefined {
 function textBox(text: KicadText, toBoard: ToBoard, inFootprint: boolean): Piece {
   const lines = text.text.split('\n');
   const fontWidth = fine(text.width);
-  const thickness = text.thickness === undefined ? DEFAULT_THICKNESS * fontWidth : fine(text.thickness);
+  const stroke = text.thickness === undefined ? 0 : fine(text.thickness);
+  const thickness = stroke > 0 ? stroke : DEFAULT_THICKNESS * fontWidth;
   // How far the ink may reach beyond the advances at either end of a line.
   const margin = thickness + INK_MARGIN * fontWidth;
   const advances = (line: string): number => [...line].reduce((sum, character) => sum + (ADVANCE.get(character) ?? OTHER_ADVANCE), 0);

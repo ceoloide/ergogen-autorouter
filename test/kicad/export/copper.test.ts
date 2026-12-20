@@ -138,6 +138,15 @@ describe('exportKicadPcb: copper graphics and texts', () => {
     expectWithin(keptOut(board, 'F.Cu'), box(3, 10 - 1.521 / 2, 3 + 13.4333, 10 + 1.521 / 2));
   });
 
+  it('keeps out a text without a stroke width, or with one of 0, by the stroke KiCad 10 draws for it', () => {
+    const text = (y: number, font: string): string => `(gr_text "_" (at 10 ${y} 0) (layer "F.Cu") (effects (font (size 2 2)${font}) (justify left)))`;
+    const { board } = exported(kicadBoard(`${outline()} ${text(5, ' (bold yes)')} ${text(15, ' (thickness 0) (bold yes)')} ${text(25, ' (thickness 0)')}`));
+    // The extents of their copper in KiCad 10.0.9, which strokes them a fifth of the font width wide if bold, an eighth if not.
+    expectWithin(keptOut(board, 'F.Cu'), box(10.0632, 5.8949, 11.987, 6.2949));
+    expectWithin(keptOut(board, 'F.Cu'), box(10.0632, 15.8949, 11.987, 16.2949));
+    expectWithin(keptOut(board, 'F.Cu'), box(10.0396, 25.9777, 11.8133, 26.2277));
+  });
+
   it('keeps out a text with an overbar, and the box of copper around a knockout text, as KiCad 10 draws them', () => {
     const text = (at: string, layer: string, lines: number, justify: string): string =>
       `(gr_text "${Array.from({ length: lines }, () => '~{ÁyÁgÅ}').join('\\n')}" (at ${at} 0) (layer ${layer}) (effects (font (size 1 1) (thickness 0.1)) (justify ${justify})))`;
