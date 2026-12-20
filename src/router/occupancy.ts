@@ -22,7 +22,7 @@ export interface Occupancy {
   unstamp(net: RoutedNet): void;
   /** The nets too close to a node for a wire. Throws `RangeError` for a profile, layer slot or column that does not exist. */
   wire(wireProfile: number, layerSlot: number, column: number): number;
-  /** The nets too close to a column for a via, on any layer. Throws `RangeError` for a profile or column that does not exist. */
+  /** The nets too close to a column for a via of the profile, on any of its layers. Throws `RangeError` for a profile or column that does not exist. */
   via(viaProfile: number, column: number): number;
   /** The nets too close to an entry segment, without its own net. Throws `RangeError` for a segment that does not exist. */
   entry(entrySegment: number): number;
@@ -40,10 +40,10 @@ export interface History {
   addEntry(entrySegment: number, amount: number): void;
 }
 
-/** A straight piece of the copper of a net. */
+/** A straight piece of the copper of a net: a segment of a wire, or a via, at a single point. */
 interface Piece {
-  /** Null for a via, which is on every layer. */
-  readonly layer: LayerId | null;
+  /** The one layer of a wire, or the layers that a via spans. */
+  readonly layers: readonly LayerId[];
   readonly kind: 'wire' | 'via';
   readonly a: Point;
   readonly b: Point;
@@ -74,12 +74,16 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
     });
 
   /** A net of the profile stands for all of them, because the rules depend on the class only. */
-  const probeOf = (kind: 'wire' | 'via', profileOf: (net: NetId) => number, profile: number): ClearanceItem => ({
+  const probeOf = (kind: 'wire' | 'via', hasProfile: (net: NetId) => boolean): ClearanceItem => ({
     kind,
-    net: board.nets.find(({ id }) => profileOf(id) === profile)?.id ?? null,
+    net: board.nets.find(({ id }) => hasProfile(id))?.id ?? null,
   });
-  const wireProbes = profiles.wire.map(({ id, width }) => ({ radius: width / 2, rule: probeOf('wire', profiles.wireOf, id) }));
-  const viaProbes = profiles.via.map(({ id, diameter }) => ({ radius: diameter / 2, rule: probeOf('via', profiles.viaOf, id) }));
+  const wireProbes = profiles.wire.map(({ id, width }) => ({ radius: width / 2, rule: probeOf('wire', (net) => profiles.wireOf(net) === id) }));
+  const viaProbes = profiles.via.map(({ id, diameter, layers }) => ({
+    radius: diameter / 2,
+    rule: probeOf('via', (net) => profiles.viasOf(net).includes(id)),
+    layers,
+  }));
 
   const entryCounts = new Uint16Array(access.entries.length);
   const entryShapes = access.entries.map(({ anchor, end, width }) => capsule(anchor, end, width / 2));
@@ -92,14 +96,17 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
     const { wires, vias } = copperOf({ rules, profiles, lattice, access }, net);
     return [
       ...wires.flatMap(({ layer, width, points }) =>
-        points.slice(1).map((b, index): Piece => ({ layer, kind: 'wire', a: points[index] ?? b, b, radius: width / 2 })),
+        points.slice(1).map((b, index): Piece => ({ layers: [layer], kind: 'wire', a: points[index] ?? b, b, radius: width / 2 })),
       ),
-      ...vias.map(({ at }): Piece => ({ layer: null, kind: 'via', a: at, b: at, radius: rules.viaDiameter(net.net) / 2 })),
+      ...vias.map(({ at, via }): Piece => {
+        const padstack = board.vias[via];
+        return { layers: padstack?.layers ?? [], kind: 'via', a: at, b: at, radius: (padstack?.diameter ?? 0) / 2 };
+      }),
     ];
   };
 
   /** Adds `delta` to the nodes where the legality rule forbids the probe because of any of the pieces. */
-  const countNodes = (map: Uint16Array, probe: (typeof wireProbes)[number], net: NetId, pieces: readonly Piece[], delta: 1 | -1): void => {
+  const countNodes = (map: Uint16Array, probe: { readonly radius: number; readonly rule: ClearanceItem }, net: NetId, pieces: readonly Piece[], delta: 1 | -1): void => {
     const covered = new Map<number, Span[]>();
     for (const { kind, a, b, radius } of pieces) {
       const R = probe.radius + radius + rules.required(probe.rule, { kind, net }) + GUARD;
@@ -119,12 +126,12 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   /** Adds `delta` to the entry segments of other nets that leave less than the clearance and the guard to the copper. */
   const countEntries = (net: NetId, pieces: readonly Piece[], delta: 1 | -1): void => {
     const near = new Set<number>();
-    for (const { layer, kind, a, b, radius } of pieces) {
+    for (const { layers: pieceLayers, kind, a, b, radius } of pieces) {
       const shape = capsule(a, b, radius);
       entryIndex.query(bbox(capsule(a, b, radius + widestClearance + GUARD)), (id) => {
         const entry = access.entries[id];
         const entryShape = entryShapes[id];
-        if (entry === undefined || entryShape === undefined || entry.net === net || (layer !== null && layer !== entry.layer)) return;
+        if (entry === undefined || entryShape === undefined || entry.net === net || !pieceLayers.includes(entry.layer)) return;
         const keepAway = rules.required({ kind: 'wire', net: entry.net }, { kind, net }) + GUARD;
         if (!atLeast(gap(entryShape, shape), keepAway)) near.add(id);
       });
@@ -135,11 +142,15 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   const count = (routed: RoutedNet, delta: 1 | -1): void => {
     const { net } = routed;
     const pieces = piecesOf(routed);
-    const onLayer = layers.map((slotLayer) => pieces.filter(({ layer }) => layer === null || layer === slotLayer));
+    const onLayer = layers.map((slotLayer) => pieces.filter((piece) => piece.layers.includes(slotLayer)));
     wireProbes.forEach((probe, profile) => {
       onLayer.forEach((own, slot) => countNodes(mapAt(wireMaps[profile]?.[slot]), probe, net, own, delta));
     });
-    viaProbes.forEach((probe, profile) => countNodes(mapAt(viaMaps[profile]), probe, net, pieces, delta));
+    viaProbes.forEach((probe, profile) => {
+      // A via is in the way of copper on its layers only, and of every other via if vias may not stack.
+      const shares = (piece: Piece): boolean => piece.layers.some((layer) => probe.layers.includes(layer)) || (piece.kind === 'via' && !rules.allowStackedVias);
+      countNodes(mapAt(viaMaps[profile]), probe, net, pieces.filter(shares), delta);
+    });
     countEntries(net, pieces, delta);
   };
 

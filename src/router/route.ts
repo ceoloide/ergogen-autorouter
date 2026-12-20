@@ -83,7 +83,7 @@ export interface RouteSession {
   /**
    * Rips every connection that owns one of the items, and returns how many it ripped. The items are indices into the
    * result of the last call of `wiring`. A connection owns a wire if their centre lines overlap over some length, and
-   * a via if it has one at the same point. For an item without an owner, every connection of its net is ripped.
+   * a via if it has one of the same padstack at the same point. For an item without an owner, every connection of its net is ripped.
    * Throws `RangeError` for an item that does not exist.
    */
   drop(items: readonly { readonly kind: 'wire' | 'via'; readonly index: number }[]): number;

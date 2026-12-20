@@ -1,0 +1,38 @@
+(pcb blind-plane.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer GND (type power))
+    (layer In2 (type signal))
+    (layer B (type signal))
+    (boundary (path pcb 0  0 0  12000 0  12000 -8000  0 -8000  0 0))
+    (plane GND (polygon GND 0  0 0  12000 0  12000 -8000  0 -8000  0 0))
+    (via Through BlindTop)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front g1 2000 -2000)
+      (pin Front g2 10000 -2000)
+      (pin Front g3 10000 -6000)
+      (pin Front a1 6000 -700)
+      (pin Front a2 6000 -7300)
+    )
+    (padstack Front (shape (circle F 1000)) (attach off))
+    (padstack Through (shape (circle F 600)) (shape (circle GND 600)) (shape (circle In2 600)) (shape (circle B 600)) (attach off))
+    (padstack BlindTop (shape (circle F 600)) (shape (circle GND 600)) (attach off))
+  )
+  (network
+    (net GND (pins J1-g1 J1-g2 J1-g3))
+    (net A (pins J1-a1 J1-a2))
+    (class Ground GND (circuit (use_via BlindTop)) (rule (width 200) (clearance 200)))
+    (class Signal A (circuit (use_via Through)) (rule (width 200) (clearance 200)))
+  )
+  (wiring
+    (wire (path F 200  6000 -700  6000 -7300)(net A))
+  )
+)

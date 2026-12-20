@@ -18,6 +18,11 @@ export interface SearchScratch {
   readonly costs: Uint32Array;
   /** How each node was reached. Only read for a node that the search reached, so it is never reset. */
   readonly cameFrom: Uint8Array;
+  /**
+   * Which via of its class a node was reached by, if it was by a via, as an index into `Profiles.viasOf`. The first
+   * search of a net whose class has more than one via allocates it, so most boards never need this sixth byte per node.
+   */
+  cameVia?: Uint8Array;
   /** Whether a search holds it. Searches on one context must not interleave. */
   inUse: boolean;
 }

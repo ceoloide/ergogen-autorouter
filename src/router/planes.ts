@@ -15,10 +15,13 @@ export function planeContains(board: Board, net: NetId, layer: LayerId, p: Point
   return planesOn(board, net, layer).some((plane) => contains(plane, p));
 }
 
-/** The layers, routable or not, where a via of this radius at `at` would be connected to a plane of the net. In layer order. */
-export function viaPlaneLayers(board: Board, net: NetId, at: Point, radius: number): readonly LayerId[] {
+/**
+ * The layers, routable or not, where a via of this radius at `at` would be connected to a plane of the net. In layer
+ * order. A via has copper only on the layers that it spans: by default every layer, as a through via.
+ */
+export function viaPlaneLayers(board: Board, net: NetId, at: Point, radius: number, span: readonly LayerId[] = board.layers.map(({ id }) => id)): readonly LayerId[] {
   const disc = circle(at, radius);
-  return board.layers.map(({ id }) => id).filter((layer) => planesOn(board, net, layer).some((plane) => intersects(plane, disc)));
+  return span.filter((layer) => planesOn(board, net, layer).some((plane) => intersects(plane, disc)));
 }
 
 /** Whether the pad is connected to a plane of its net, on any layer. */

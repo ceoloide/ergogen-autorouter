@@ -4,7 +4,7 @@ import type { Board, NetConnectivity } from '../model/board.js';
 import { type OnNetNode, fixedCopper } from './access.js';
 import type { RouterContext } from './context.js';
 import { type Lattice, pointOf } from './lattice.js';
-import { type RoutedConnection, viaColumnsOf } from './routed.js';
+import { type RoutedConnection, viasOf } from './routed.js';
 import type { Endpoint, SearchRequest, Target } from './search.js';
 
 /** A search that is needed to connect a net. */
@@ -175,16 +175,16 @@ function nearestParts(board: Board, source: Part, others: readonly Part[]): { ta
  * The parts after `connection` has joined `source` to the one of `others` at its other end. It also joins every part
  * with a plane that its vias or nodes are in.
  */
-function joined({ board, lattice, access }: RouterContext, source: Part, others: readonly Part[], connection: RoutedConnection): Part[] {
+function joined({ board, profiles, lattice, access }: RouterContext, source: Part, others: readonly Part[], connection: RoutedConnection): Part[] {
   const { steps, startEntry, endEntry, planeDrop } = connection;
-  const viaColumns = viaColumnsOf(connection);
+  const vias = viasOf(profiles, connection);
   const ends = [{ step: steps[0], entry: startEntry }, ...(planeDrop ? [] : [{ step: steps.at(-1), entry: endEntry }])];
   const isAtEnd = (endpoint: Endpoint): boolean =>
     ends.some(({ step, entry }) =>
       endpoint.kind === 'entry' ? endpoint.entry === entry : entry === null && endpoint.layerSlot === step?.layerSlot && endpoint.column === step.column,
     );
   const isOnPlane = (plane: number): boolean =>
-    viaColumns.some((column) => access.viaInPlane(plane, column)) ||
+    vias.some(({ column, viaProfile }) => access.viaInPlane(plane, column, viaProfile)) ||
     steps.some(({ layerSlot, column }) => lattice.layers[layerSlot] === board.planes[plane]?.layer && access.inPlane(plane, column));
   const reached = others.filter(({ endpoints, planes }) => endpoints.some(isAtEnd) || planes.some(isOnPlane));
   if (reached.length === 0) throw new RangeError('the connection does not end at a target of its search');

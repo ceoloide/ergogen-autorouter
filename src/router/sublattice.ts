@@ -171,11 +171,14 @@ export function joinedCopper(wirings: readonly Wiring[]): Wiring {
 
 /**
  * The indices of the coppers that own a wire or a via of the same net: whose centre lines overlap the wire over some
- * length, or that have a via at the same point.
+ * length, or that have a via of the same padstack at the same point. Another via there spans other layers.
  */
 export function ownersOf(coppers: readonly Wiring[], item: { readonly wire: Wire } | { readonly via: Via }): number[] {
   return coppers.flatMap((copper, index) => {
-    const owns = 'wire' in item ? copper.wires.some((other) => overlaps(item.wire, other)) : copper.vias.some(({ at }) => sqDist(at, item.via.at) === 0);
+    const owns =
+      'wire' in item
+        ? copper.wires.some((other) => overlaps(item.wire, other))
+        : copper.vias.some(({ at, via }) => sqDist(at, item.via.at) === 0 && via === item.via.via);
     return owns ? [index] : [];
   });
 }

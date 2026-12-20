@@ -3,6 +3,7 @@ import type { NetId, Via, Wire, Wiring } from '../model/board.js';
 import type { EntrySegment } from './access.js';
 import type { RouterContext } from './context.js';
 import { pointOf } from './lattice.js';
+import type { Profiles } from './profiles.js';
 
 /** A node of the lattice. */
 export interface PathStep {
@@ -12,7 +13,7 @@ export interface PathStep {
 
 export interface RoutedConnection {
   readonly net: NetId;
-  /** Two neighbours are one of the 8 in-plane moves apart, or on the same column of two layers, joined by a through via. */
+  /** Two neighbours are one of the 8 in-plane moves apart, or on the same column of two layers, joined by a via. */
   readonly steps: readonly PathStep[];
   /** The entry segment that leads from a pad to the first step, as an index into `Access.entries`. */
   readonly startEntry: number | null;
@@ -20,6 +21,18 @@ export interface RoutedConnection {
   readonly endEntry: number | null;
   /** Whether a via at the last step ends the connection in a plane of the net, on any layer. `endEntry` is then null. */
   readonly planeDrop: boolean;
+  /**
+   * The profile of each via, in the order of `viasOf`, as indices into `Profiles.via`. Without it, every via is the
+   * primary via of the net.
+   */
+  readonly viaProfiles?: readonly number[];
+}
+
+/** A via of a connection. */
+export interface RoutedVia {
+  readonly column: number;
+  /** Index into `Profiles.via`. */
+  readonly viaProfile: number;
 }
 
 export interface RoutedNet {
@@ -27,15 +40,20 @@ export interface RoutedNet {
   readonly connections: readonly RoutedConnection[];
 }
 
-/** The columns of the vias of a connection, in the order of its steps. */
-export function viaColumnsOf({ steps, planeDrop }: Pick<RoutedConnection, 'steps' | 'planeDrop'>): number[] {
+/**
+ * The vias of a connection, in the order of its steps: one for each change of layer, at the step that it leads to, and
+ * the one into a plane at the last step.
+ */
+export function viasOf({ viaOf }: Pick<Profiles, 'viaOf'>, connection: RoutedConnection): RoutedVia[] {
+  const { net, steps, planeDrop, viaProfiles } = connection;
   const ends = planeDrop ? steps.slice(-1) : [];
-  return [...steps.filter(({ layerSlot }, index) => index > 0 && steps[index - 1]?.layerSlot !== layerSlot), ...ends].map(({ column }) => column);
+  const columns = [...steps.filter(({ layerSlot }, index) => index > 0 && steps[index - 1]?.layerSlot !== layerSlot), ...ends].map(({ column }) => column);
+  return columns.map((column, index) => ({ column, viaProfile: viaProfiles?.[index] ?? viaOf(net) }));
 }
 
 /**
  * The copper of the routed nets, by net id and then in the order of the connections: one wire per entry segment
- * and per run of steps on one layer, with points only where it bends, and one via per column.
+ * and per run of steps on one layer, with points only where it bends, and one via per column and padstack.
  */
 export function toWiring(context: RouterContext, nets: readonly RoutedNet[]): Wiring {
   const copper = [...nets].sort((a, b) => a.net - b.net).map((net) => copperOf(context, net));
@@ -48,8 +66,7 @@ export function copperOf(
   { net, connections }: RoutedNet,
 ): Wiring {
   const width = rules.wireWidth(net);
-  const padstack = profiles.via[profiles.viaOf(net)]?.via;
-  if (padstack === undefined) throw new RangeError(`net ${net} has no via profile`);
+  if (profiles.viaOf(net) < 0) throw new RangeError(`net ${net} has no via profile`);
 
   const entryWires = (id: number | null): Wire[] => {
     if (id === null) return [];
@@ -78,8 +95,15 @@ export function copperOf(
   };
 
   const wires = connections.flatMap(({ steps, startEntry, endEntry }) => [...entryWires(startEntry), ...pathWires(steps), ...entryWires(endEntry)]);
-  const vias = [...new Set(connections.flatMap(viaColumnsOf))].map((column): Via => ({ net, at: pointOf(lattice, column), via: padstack, origin: 'router' }));
-  return { wires, vias };
+  // Vias of different padstacks at one column can be stacked, if their spans do not overlap.
+  const vias = new Map<string, Via>();
+  for (const { column, viaProfile } of connections.flatMap((connection) => viasOf(profiles, connection))) {
+    const padstack = profiles.via[viaProfile]?.via;
+    if (padstack === undefined) throw new RangeError(`there is no via profile ${viaProfile}`);
+    const key = `${column} ${padstack}`;
+    if (!vias.has(key)) vias.set(key, { net, at: pointOf(lattice, column), via: padstack, origin: 'router' });
+  }
+  return { wires, vias: [...vias.values()] };
 }
 
 export function entryAt(entries: readonly EntrySegment[], id: number): EntrySegment {

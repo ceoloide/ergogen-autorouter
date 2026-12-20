@@ -68,8 +68,11 @@ export interface Access {
   readonly terminals: readonly { readonly pad: number; readonly kind: AccessKind }[];
   /** Whether a node at the column, on the layer of the plane, is in the plane. `plane` is an index into `Board.planes`. */
   inPlane(plane: number, column: number): boolean;
-  /** Whether a via of the net of the plane at the column would touch the plane, as `viaPlaneLayers` has it. */
-  viaInPlane(plane: number, column: number): boolean;
+  /**
+   * Whether a via of the profile at the column would touch the plane, as `viaPlaneLayers` has it: only if the via spans
+   * the layer of the plane, which need not be routable. `viaProfile` is an index into `Profiles.via`.
+   */
+  viaInPlane(plane: number, column: number, viaProfile: number): boolean;
 }
 
 /** How far entry segments reach beyond the keep-away of a wire around the pad, in pitches. */
@@ -220,37 +223,46 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
       yield* nodesInside({ kind: 'input-wire', index }, net, layer, segmentsOf(points).map(([a, b]) => capsule(a, b, width / 2)));
     }
     for (const [index, { net, at, via }] of board.wiring.vias.entries()) {
-      for (const layer of lattice.layers) yield* nodesInside({ kind: 'input-via', index }, net, layer, [circle(at, viaRadius(board, via))]);
+      for (const layer of lattice.layers) {
+        if (spans(board, via, layer)) yield* nodesInside({ kind: 'input-via', index }, net, layer, [circle(at, viaRadius(board, via))]);
+      }
     }
     for (const [index, { net, layer, shape }] of board.planes.entries()) yield* nodesInside({ kind: 'plane', index }, net, layer, [shape]);
   }
+  const inPlane = nodesNearPlanes(board, lattice);
   return {
     onNet: { [Symbol.iterator]: onNet },
     entries,
     terminals,
-    inPlane: nodesNearPlanes(board, lattice, () => 0),
-    viaInPlane: nodesNearPlanes(board, lattice, (net) => rules.viaDiameter(net) / 2),
+    inPlane: (plane, column) => inPlane(plane, column, 0),
+    viaInPlane: (plane, column, viaProfile) => {
+      const profile = profiles.via[viaProfile];
+      if (profile === undefined) throw new RangeError(`there is no via profile ${viaProfile}`);
+      const layer = board.planes[plane]?.layer;
+      return layer !== undefined && profile.layers.includes(layer) && inPlane(plane, column, profile.diameter / 2);
+    },
   };
 }
 
 /**
- * Returns whether a column is within the distance for the net of a plane from that plane. The nodes near a plane are
- * found when it is first asked for, because a search asks for the same plane at every node.
+ * Returns whether a column is within a distance from a plane. The nodes near a plane are found when it is first asked
+ * for at that distance, because a search asks for the same plane at every node.
  */
-function nodesNearPlanes({ planes }: Board, lattice: Lattice, distanceFor: (net: NetId) => number): (plane: number, column: number) => boolean {
+function nodesNearPlanes({ planes }: Board, lattice: Lattice): (plane: number, column: number, distance: number) => boolean {
   const { nx, ix0, iy0 } = lattice;
-  const found = new Map<number, ReadonlyMap<number, readonly Span[]>>();
-  const rowsNear = (index: number): ReadonlyMap<number, readonly Span[]> => {
+  const found = new Map<number, Map<number, ReadonlyMap<number, readonly Span[]>>>();
+  const rowsNear = (index: number, distance: number): ReadonlyMap<number, readonly Span[]> => {
     const plane = planes[index];
     if (plane === undefined) throw new RangeError(`there is no plane ${index}`);
     const { skeleton, radius } = plane.shape;
-    const rows = rowsInside(lattice, [{ skeleton, radius: radius + distanceFor(plane.net) }]);
-    found.set(index, rows);
+    const rows = rowsInside(lattice, [{ skeleton, radius: radius + distance }]);
+    const atDistance = found.get(index) ?? new Map<number, ReadonlyMap<number, readonly Span[]>>();
+    found.set(index, atDistance.set(distance, rows));
     return rows;
   };
-  return (plane, column) => {
+  return (plane, column, distance) => {
     const ix = ix0 + (column % nx);
-    const row = (found.get(plane) ?? rowsNear(plane)).get(iy0 + Math.floor(column / nx));
+    const row = (found.get(plane)?.get(distance) ?? rowsNear(plane, distance)).get(iy0 + Math.floor(column / nx));
     return row !== undefined && inSpans(row, ix);
   };
 }
@@ -319,7 +331,7 @@ export function fixedCopper(board: Board, net: NetId, layer: LayerId): FixedCopp
         : segmentsOf(wire.points).map(([a, b]) => ({ item: { kind: 'input-wire', index } as const, shape: capsule(a, b, wire.width / 2) })),
     ),
     ...vias.flatMap(({ net: owner, at, via }, index) =>
-      owner === net ? [{ item: { kind: 'input-via', index } as const, shape: circle(at, viaRadius(board, via)) }] : [],
+      owner === net && spans(board, via, layer) ? [{ item: { kind: 'input-via', index } as const, shape: circle(at, viaRadius(board, via)) }] : [],
     ),
     ...board.planes.flatMap((plane, index) =>
       plane.net === net && plane.layer === layer ? [{ item: { kind: 'plane', index } as const, shape: plane.shape }] : [],
@@ -330,6 +342,9 @@ export function fixedCopper(board: Board, net: NetId, layer: LayerId): FixedCopp
 const segmentsOf = (points: readonly Point[]): (readonly [Point, Point])[] => points.slice(1).map((to, index) => [points[index] ?? to, to]);
 
 const viaRadius = ({ vias }: Board, via: number): number => (vias[via]?.diameter ?? 0) / 2;
+
+/** Whether the via padstack has copper on the layer. */
+const spans = ({ vias }: Board, via: number, layer: LayerId): boolean => vias[via]?.layers.includes(layer) ?? false;
 
 /** The kinds that a pad can have on one layer, from the best to the worst. */
 const PREFERENCE: readonly AccessKind[] = ['full-width-center', 'on-net-node', 'necked-to-plane', 'necked-center', 'necked-edge'];

@@ -28,7 +28,8 @@ interface Item {
   readonly layer: LayerId | null;
   /** The owner of a node that only this item keeps others away from. */
   readonly owner: number;
-  readonly kind: 'pad' | 'via-keepout' | 'other';
+  /** `via` for the part of an input via on one of its layers. */
+  readonly kind: 'pad' | 'via' | 'via-keepout' | 'other';
   /** The clearance that the wire or via of a net must keep. */
   readonly required: (probe: Probe) => number;
 }
@@ -46,7 +47,7 @@ export function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas
     shape,
     layer,
     owner: ownerOf(rule.net),
-    kind: rule.kind === 'pad' ? 'pad' : 'other',
+    kind: rule.kind === 'pad' || rule.kind === 'via' ? rule.kind : 'other',
     required: (probe) => rules.required(probe, rule),
   });
   const opening = (shape: Shape, exemptNet: NetId | null, required: (net: NetId) => number): Item => ({
@@ -61,7 +62,10 @@ export function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas
     ...wiring.wires.flatMap(({ net, layer, width, points }) =>
       points.slice(1).map((to, index) => copper({ kind: 'wire', net }, layer, capsule(points[index] ?? to, to, width / 2))),
     ),
-    ...wiring.vias.map(({ net, at, via }) => copper({ kind: 'via', net }, null, circle(at, (vias[via]?.diameter ?? 0) / 2))),
+    ...wiring.vias.flatMap(({ net, at, via }) => {
+      const shape = circle(at, (vias[via]?.diameter ?? 0) / 2);
+      return (vias[via]?.layers ?? []).map((layer) => copper({ kind: 'via', net }, layer, shape));
+    }),
     ...(outline?.enforced ? [opening(outline.shape, null, rules.edgeClearance)] : []),
     ...cutouts.map(({ shape, exemptNet }) => opening(shape, exemptNet, rules.edgeClearance)),
     ...holes.map(({ shape, exemptNet }) => opening(shape, exemptNet, rules.holeClearance)),
@@ -81,8 +85,8 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
   const OwnerArray = board.nets.length < 2 ** 15 ? Int16Array : Int32Array;
   const emptyMap = (): Owners => new OwnerArray(lattice.nx * lattice.ny);
   /** Any net of a profile stands for all of them, because the rules depend on the class only. */
-  const netWith = (profileOf: (net: NetId) => number, profile: number): NetId => {
-    const net = board.nets.find(({ id }) => profileOf(id) === profile);
+  const netWith = (hasProfile: (net: NetId) => boolean, profile: number): NetId => {
+    const net = board.nets.find(({ id }) => hasProfile(id));
     if (net === undefined) throw new RangeError(`no net has profile ${profile}`);
     return net.id;
   };
@@ -91,7 +95,7 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
     rho(radius + shape.radius + required(probe) + GUARD, lattice.pitch) - EPS;
 
   const wire = profiles.wire.map(({ id, width }) => {
-    const probe: Probe = { kind: 'wire', net: netWith(profiles.wireOf, id) };
+    const probe: Probe = { kind: 'wire', net: netWith((net) => profiles.wireOf(net) === id, id) };
     return lattice.layers.map((slotLayer) => {
       const owners = emptyMap();
       for (const item of items) {
@@ -101,10 +105,13 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
       return owners;
     });
   });
-  const via = profiles.via.map(({ id, diameter }) => {
-    const probe: Probe = { kind: 'via', net: netWith(profiles.viaOf, id) };
+  const via = profiles.via.map(({ id, diameter, layers }) => {
+    const probe: Probe = { kind: 'via', net: netWith((net) => profiles.viasOf(net).includes(id), id) };
     const owners = emptyMap();
     for (const item of items) {
+      // Only what is on a layer of the via is in its way, and an input via anywhere at all if vias may not stack.
+      const isInWay = item.layer === null || layers.includes(item.layer) || (item.kind === 'via' && !rules.allowStackedVias);
+      if (!isInWay) continue;
       const { skeleton, radius } = item.shape;
       claim(owners, lattice, skeleton, keepAway(item, probe, diameter / 2), item.owner);
       // No via on a pad, not even on one of its own net.
