@@ -1,0 +1,42 @@
+(pcb usb-2l.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer B (type signal))
+    (boundary (path pcb 0  0 0  30000 0  30000 -20000  0 -20000  0 0))
+    (keepout "" (polygon F 0  12000 -5000  16000 -5000  16000 -14000  12000 -14000  12000 -5000))
+    (keepout "" (polygon B 0  12000 -5000  16000 -5000  16000 -14000  12000 -14000  12000 -5000))
+    (via V)
+    (rule (width 200) (clearance 150))
+  )
+  (placement
+    (component Usb (place J1 3000 -8675 front 0))
+    (component Mcu (place U1 26000 -11675 front 0))
+  )
+  (library
+    (image Usb
+      (pin Long vbus 0 975)
+      (pin Long dn 0 325)
+      (pin Long dp 0 -325)
+      (pin Long gnd 0 -975)
+    )
+    (image Mcu
+      (pin Small vbus 0 975)
+      (pin Small dn 0 325)
+      (pin Small dp 0 -325)
+      (pin Small gnd 0 -975)
+    )
+    (padstack Long (shape (rect F -750 -200 750 200)) (attach off))
+    (padstack Small (shape (rect F -400 -150 400 150)) (attach off))
+    (padstack V (shape (circle F 600)) (shape (circle B 600)) (attach off))
+  )
+  (network
+    (net VBUS (pins J1-vbus U1-vbus))
+    (net D- (pins J1-dn U1-dn))
+    (net D+ (pins J1-dp U1-dp))
+    (net GND (pins J1-gnd U1-gnd))
+    (class Default VBUS D- D+ GND (circuit (use_via V)) (rule (width 200) (clearance 150)))
+  )
+  (wiring)
+)

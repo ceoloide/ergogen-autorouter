@@ -26,6 +26,35 @@ export interface RoutedConnection {
    * primary via of the net.
    */
   readonly viaProfiles?: readonly number[];
+  /** Of one net of a differential pair routed as one: its copper, which is off the lattice. `steps` are then empty. */
+  readonly coupled?: CoupledLeg;
+}
+
+/** The copper of one net of a coupled differential pair, and the route that both nets share. */
+export interface CoupledLeg {
+  /** The same object for both nets: ripping one rips the other. */
+  readonly route: CoupledRoute;
+  readonly copper: Wiring;
+}
+
+/** The centre line of a coupled differential pair on the lattice, and the escapes of its nets off the lattice. */
+export interface CoupledRoute {
+  /** Index into `Profiles.pairs`. */
+  readonly pair: number;
+  /** Two neighbours are one of the 8 in-plane moves apart, or on the same column of two layers, joined by a pair of vias. */
+  readonly steps: readonly PathStep[];
+  /** The pairs of vias, one at each change of layer, with the probe of the pair as `viaProfile`. */
+  readonly vias: readonly RoutedVia[];
+  /** Of both nets, at both ends. */
+  readonly escapes: readonly Escape[];
+}
+
+/** The straight wire of a net of a coupled pair from its pad to where it runs coupled, which is part of its copper. */
+export interface Escape {
+  /** Of two points. */
+  readonly wire: Wire;
+  /** The nodes nearest to points of its centre line, at most a pitch apart: where its conflicts are recorded. */
+  readonly steps: readonly PathStep[];
 }
 
 /** A via of a connection. */
@@ -94,7 +123,12 @@ export function copperOf(
     });
   };
 
-  const wires = connections.flatMap(({ steps, startEntry, endEntry }) => [...entryWires(startEntry), ...pathWires(steps), ...entryWires(endEntry)]);
+  const wires = connections.flatMap(({ steps, startEntry, endEntry, coupled }) => [
+    ...entryWires(startEntry),
+    ...pathWires(steps),
+    ...entryWires(endEntry),
+    ...(coupled?.copper.wires ?? []),
+  ]);
   // Vias of different padstacks at one column can be stacked, if their spans do not overlap.
   const vias = new Map<string, Via>();
   for (const { column, viaProfile } of connections.flatMap((connection) => viasOf(profiles, connection))) {
@@ -103,7 +137,7 @@ export function copperOf(
     const key = `${column} ${padstack}`;
     if (!vias.has(key)) vias.set(key, { net, at: pointOf(lattice, column), via: padstack, origin: 'router' });
   }
-  return { wires, vias: [...vias.values()] };
+  return { wires, vias: [...vias.values(), ...connections.flatMap(({ coupled }) => coupled?.copper.vias ?? [])] };
 }
 
 export function entryAt(entries: readonly EntrySegment[], id: number): EntrySegment {

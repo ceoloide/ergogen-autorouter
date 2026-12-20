@@ -1,7 +1,8 @@
+import type { NetId } from '../model/board.js';
 import { canNeckTo } from './access.js';
 import type { RouterContext } from './context.js';
 import { type Lattice, pointOf } from './lattice.js';
-import { type PathStep, type RoutedConnection, type RoutedVia, viasOf } from './routed.js';
+import { type Escape, type PathStep, type RoutedConnection, type RoutedVia, viasOf } from './routed.js';
 import { type CostModel, VIA_COST } from './search.js';
 
 // Negotiated congestion after McMurchie and Ebeling (PathFinder, 1995): a net may use the place of another at a
@@ -41,11 +42,33 @@ interface Crowded {
   readonly entries: readonly number[];
   readonly nodes: readonly PathStep[];
   readonly vias: readonly RoutedVia[];
+  /** Of a coupled pair, whose nets leave their pads off the lattice. */
+  readonly escapes: readonly Escape[];
 }
 
-/** The net of the connection must be counted by the occupancy. */
+/**
+ * Both nets of a coupled pair are near every step and via of its centre line, so the probes of the pair count them
+ * there, and only more than those two is a conflict.
+ */
+const OWN_LEGS = 2;
+
+/**
+ * The net of the connection must be counted by the occupancy, and so must its partner if it is coupled. Both nets of a
+ * coupled pair have the places of both.
+ */
 function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: RoutedConnection): Crowded {
-  const { net, steps, startEntry, endEntry } = connection;
+  const { net, steps, startEntry, endEntry, coupled } = connection;
+  if (coupled !== undefined) {
+    const { pair: id, steps: centre, vias, escapes } = coupled.route;
+    const pair = profiles.pairs[id];
+    const legs = pair === undefined ? [net] : [pair.positive, pair.negative];
+    return {
+      entries: [],
+      nodes: centre.filter(({ layerSlot, column }) => occupancy.wire(pair?.wire ?? -1, layerSlot, column) > OWN_LEGS),
+      vias: vias.filter(({ column, viaProfile }) => occupancy.via(viaProfile, column) > OWN_LEGS),
+      escapes: escapes.filter(({ wire }) => occupancy.near(wire, legs) > 0),
+    };
+  }
   const wireProfile = profiles.wireOf(net);
   const entries = [startEntry, endEntry].filter((entry) => entry !== null).filter((entry) => occupancy.entry(entry) > 0);
   // The net itself is one of those that are counted at its own nodes and vias. A wire passes a node only if there is
@@ -54,7 +77,7 @@ function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: Route
   const hasWire = ({ layerSlot }: PathStep, index: number): boolean => [steps[index - 1], steps[index + 1]].some((next) => next?.layerSlot === layerSlot);
   const nodes = steps.filter((step, index) => hasWire(step, index) && occupancy.wire(wireProfile, step.layerSlot, step.column) > 1);
   const vias = viasOf(profiles, connection).filter(({ column, viaProfile }) => occupancy.via(viaProfile, column) > 1);
-  return { entries, nodes, vias };
+  return { entries, nodes, vias, escapes: [] };
 }
 
 /**
@@ -62,8 +85,8 @@ function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: Route
  * be counted by the occupancy.
  */
 export function conflictsOf(context: RouterContext, connection: RoutedConnection): number {
-  const { entries, nodes, vias } = crowdedPlaces(context, connection);
-  return entries.length + nodes.length + vias.length;
+  const { entries, nodes, vias, escapes } = crowdedPlaces(context, connection);
+  return entries.length + nodes.length + vias.length + escapes.length;
 }
 
 /**
@@ -90,14 +113,29 @@ export function crowdedPadsOf(context: RouterContext, connection: RoutedConnecti
 export function recordConflict(context: RouterContext, connection: RoutedConnection): void {
   const { profiles, lattice, occupancy } = context;
   const { history } = occupancy;
-  const { entries, nodes, vias } = crowdedPlaces(context, connection);
+  const { entries, nodes, vias, escapes } = crowdedPlaces(context, connection);
+  // A coupled pair raises the price for the pair and for each of its nets, which may be routed apart, along its centre
+  // line and its escapes.
+  const pair = connection.coupled === undefined ? undefined : profiles.pairs[connection.coupled.route.pair];
+  const legs = pair === undefined ? [connection.net] : [pair.positive, pair.negative];
+  const wireProfiles = new Set([...(pair === undefined ? [] : [pair.wire]), ...legs.map(profiles.wireOf)]);
+  const places = [...nodes, ...escapes.flatMap(({ steps }) => steps)];
   for (const entry of entries) history.addEntry(entry, HISTORY_PER_CONFLICT);
   for (const layerSlot of lattice.layers.keys()) {
-    const columns = nodes.filter((node) => node.layerSlot === layerSlot).map(({ column }) => column);
-    for (const column of columnsAround(lattice, columns)) history.addWire(profiles.wireOf(connection.net), layerSlot, column, HISTORY_PER_CONFLICT);
+    const columns = places.filter((node) => node.layerSlot === layerSlot).map(({ column }) => column);
+    for (const column of columnsAround(lattice, columns)) {
+      for (const wireProfile of wireProfiles) history.addWire(wireProfile, layerSlot, column, HISTORY_PER_CONFLICT);
+    }
   }
-  for (const viaProfile of new Set(vias.map(({ viaProfile }) => viaProfile))) {
-    const columns = vias.filter((via) => via.viaProfile === viaProfile).map(({ column }) => column);
+  // The vias of each net of a pair that are of the padstack of the pair of vias.
+  const legVia = (net: NetId, viaProfile: number): number =>
+    profiles.viasOf(net).find((own) => profiles.via[own]?.via === profiles.via[viaProfile]?.via) ?? profiles.viaOf(net);
+  const viaProfiles = vias.flatMap(({ column, viaProfile }) => [
+    { column, viaProfile },
+    ...(pair === undefined ? [] : legs.map((net) => ({ column, viaProfile: legVia(net, viaProfile) }))),
+  ]);
+  for (const viaProfile of new Set(viaProfiles.map(({ viaProfile }) => viaProfile))) {
+    const columns = viaProfiles.filter((via) => via.viaProfile === viaProfile).map(({ column }) => column);
     for (const column of columnsAround(lattice, columns)) history.addVia(viaProfile, column, HISTORY_PER_CONFLICT);
   }
 }

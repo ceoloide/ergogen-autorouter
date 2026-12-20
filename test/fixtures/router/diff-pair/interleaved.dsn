@@ -1,0 +1,36 @@
+(pcb interleaved.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer B (type signal))
+    (boundary (path pcb 0  0 0  30000 0  30000 -15000  0 -15000  0 0))
+    (via V)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Front p1a 3000 -5000)
+      (pin Front p2a 3000 -6500)
+      (pin Front n1a 3000 -8000)
+      (pin Front n2a 3000 -9500)
+      (pin Front p1b 27000 -5000)
+      (pin Front p2b 27000 -6500)
+      (pin Front n1b 27000 -8000)
+      (pin Front n2b 27000 -9500)
+    )
+    (padstack Front (shape (rect F -300 -150 300 150)) (attach off))
+    (padstack V (shape (circle F 600)) (shape (circle B 600)) (attach off))
+  )
+  (network
+    (net P1 (pins J1-p1a J1-p1b))
+    (net P2 (pins J1-p2a J1-p2b))
+    (net N1 (pins J1-n1a J1-n1b))
+    (net N2 (pins J1-n2a J1-n2b))
+    (class Default P1 P2 N1 N2 (circuit (use_via V)) (rule (width 200) (clearance 200)))
+  )
+  (wiring)
+)

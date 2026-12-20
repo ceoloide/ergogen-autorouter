@@ -1,0 +1,31 @@
+(pcb partner-wire.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (boundary (path pcb 0  0 0  30000 0  30000 -10000  0 -10000  0 0))
+    (via V)
+    (rule (width 200) (clearance 150))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Round pa 3000 -3000)
+      (pin Round pb 27000 -3000)
+      (pin Round na 3000 -7000)
+      (pin Round nb 27000 -7000)
+    )
+    (padstack Round (shape (circle F 400)) (attach off))
+    (padstack V (shape (circle F 600)) (attach off))
+  )
+  (network
+    (net P (pins J1-pa J1-pb))
+    (net N (pins J1-na J1-nb))
+    (class Default P N (circuit (use_via V)) (rule (width 200) (clearance 150)))
+  )
+  (wiring
+    (wire (path F 200  3000 -7000  6000 -7000  8000 -3600  22000 -3600  24000 -7000  27000 -7000)(net N)(type protect))
+  )
+)

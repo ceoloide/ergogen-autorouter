@@ -1,9 +1,9 @@
 import { gap } from '../geom/distance.js';
 import { buildGridIndex } from '../geom/grid-index.js';
 import type { Point } from '../geom/point.js';
-import { bbox, capsule } from '../geom/shapes.js';
+import { type BBox, bbox, capsule } from '../geom/shapes.js';
 import { EPS, GUARD, atLeast } from '../geom/units.js';
-import type { Board, LayerId, NetId } from '../model/board.js';
+import type { Board, LayerId, NetId, Wire } from '../model/board.js';
 import type { ClearanceItem, Rules } from '../model/rules.js';
 import type { Access } from './access.js';
 import { type Span, collectSpans, rho } from './lattice.js';
@@ -26,6 +26,12 @@ export interface Occupancy {
   via(viaProfile: number, column: number): number;
   /** The nets too close to an entry segment, without its own net. Throws `RangeError` for a segment that does not exist. */
   entry(entrySegment: number): number;
+  /**
+   * The nets other than those of `own` that are too close to a wire off the lattice: those that the maps would count at
+   * a node on its centre line, were it a wire of the lattice. Throws `RangeError` without differential pairs, whose
+   * escapes are such wires.
+   */
+  near(wire: Wire, own: readonly NetId[]): number;
   /** What conflicts have added to the price of each place so far. All of it is 0 at first. */
   readonly history: History;
 }
@@ -73,33 +79,51 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
       entry: new Uint16Array(access.entries.length),
     });
 
-  /** A net of the profile stands for all of them, because the rules depend on the class only. */
-  const probeOf = (kind: 'wire' | 'via', hasProfile: (net: NetId) => boolean): ClearanceItem => ({
-    kind,
-    net: board.nets.find(({ id }) => hasProfile(id))?.id ?? null,
-  });
-  const wireProbes = profiles.wire.map(({ id, width }) => ({ radius: width / 2, rule: probeOf('wire', (net) => profiles.wireOf(net) === id) }));
-  const viaProbes = profiles.via.map(({ id, diameter, layers }) => ({
+  /**
+   * A net of the profile stands for all of them, because the rules depend on the class only. The probe of a coupled
+   * pair keeps the clearances of both of its nets.
+   */
+  const probeOf = (kind: 'wire' | 'via', legs: readonly NetId[] | undefined, hasProfile: (net: NetId) => boolean): readonly ClearanceItem[] =>
+    legs?.map((net) => ({ kind, net })) ?? [{ kind, net: board.nets.find(({ id }) => hasProfile(id))?.id ?? null }];
+  const wireProbes = profiles.wire.map(({ id, width, legs }) => ({
+    radius: width / 2,
+    rules: probeOf('wire', legs, (net) => profiles.wireOf(net) === id),
+    keepsGap: legs === undefined,
+  }));
+  const viaProbes = profiles.via.map(({ id, diameter, layers, legs }) => ({
     radius: diameter / 2,
-    rule: probeOf('via', (net) => profiles.viasOf(net).includes(id)),
+    rules: probeOf('via', legs, (net) => profiles.viasOf(net).includes(id)),
+    keepsGap: legs === undefined,
     layers,
   }));
+  /**
+   * The gap between the wires of each net of a differential pair and those of its partner, by net. A coupled probe does
+   * not keep it, as its own nets are the only ones it is between.
+   */
+  const partners = new Map(profiles.pairs.flatMap(({ positive, negative, gap: pairGap }) => [[positive, { net: negative, gap: pairGap }], [negative, { net: positive, gap: pairGap }]] as const));
 
   const entryCounts = new Uint16Array(access.entries.length);
   const entryShapes = access.entries.map(({ anchor, end, width }) => capsule(anchor, end, width / 2));
   const entryBoxes = entryShapes.map(bbox);
   const meanSide = entryBoxes.reduce((sum, box) => sum + Math.max(box.maxX - box.minX, box.maxY - box.minY), 0) / Math.max(1, entryBoxes.length);
   const entryIndex = buildGridIndex(entryBoxes, Math.max(1, (Math.max(nx, ny) * pitch) / ENTRY_CELLS, meanSide));
-  const widestClearance = Math.max(0, ...profiles.wire.map(({ clearance }) => clearance), ...rules.creepageRules.map(({ clearance }) => clearance));
+  const widestClearance = Math.max(
+    0,
+    ...profiles.wire.map(({ clearance }) => clearance),
+    ...rules.creepageRules.map(({ clearance }) => clearance),
+    ...profiles.pairs.map(({ gap: pairGap }) => pairGap),
+  );
   const hasCreepage = rules.creepageRules.length > 0;
   const slotLayers = layers.map((layer) => [layer]);
   /**
-   * The clearance between a probe on `probeLayers` and a piece of another net. A creepage distance on a layer that both
-   * share counts as a clearance, as a straight distance, which is never longer than the path over the surface.
+   * The clearance between a probe on `probeLayers` and a piece of another net, and the gap of a differential pair between
+   * its wires if the probe `keepsGap`. A creepage distance on a layer that both share counts as a clearance, as a
+   * straight distance, which is never longer than the path over the surface.
    */
-  const keepAway = (rule: ClearanceItem, { kind, layers: pieceLayers }: Piece, net: NetId, probeLayers: readonly LayerId[]): number => {
+  const keepAway = (rule: ClearanceItem, { kind, layers: pieceLayers }: Piece, net: NetId, probeLayers: readonly LayerId[], keepsGap: boolean): number => {
     const piece: ClearanceItem = { kind, net };
-    const required = rules.required(rule, piece);
+    const partner = !keepsGap || rule.net === null ? undefined : partners.get(rule.net);
+    const required = partner?.net === net && rule.kind === 'wire' && kind === 'wire' ? Math.max(partner.gap, rules.required(rule, piece)) : rules.required(rule, piece);
     if (!hasCreepage) return required;
     return pieceLayers.reduce((most, layer) => (probeLayers.includes(layer) ? Math.max(most, rules.creepageRequired(rule, piece, layer)) : most), required);
   };
@@ -120,7 +144,7 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   /** Adds `delta` to the nodes where the legality rule forbids the probe, on `probeLayers`, because of any of the pieces. */
   const countNodes = (
     map: Uint16Array,
-    probe: { readonly radius: number; readonly rule: ClearanceItem },
+    probe: { readonly radius: number; readonly rules: readonly ClearanceItem[]; readonly keepsGap: boolean },
     probeLayers: readonly LayerId[],
     net: NetId,
     pieces: readonly Piece[],
@@ -128,7 +152,8 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   ): void => {
     const covered = new Map<number, Span[]>();
     for (const piece of pieces) {
-      const R = probe.radius + piece.radius + keepAway(probe.rule, piece, net, probeLayers) + GUARD;
+      const keep = probe.rules.reduce((most, rule) => Math.max(most, keepAway(rule, piece, net, probeLayers, probe.keepsGap)), 0);
+      const R = probe.radius + piece.radius + keep + GUARD;
       collectSpans(covered, lattice, piece.a, piece.b, rho(R, pitch) - EPS);
     }
     for (const [iy, spans] of covered) {
@@ -152,15 +177,46 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
         const entry = access.entries[id];
         const entryShape = entryShapes[id];
         if (entry === undefined || entryShape === undefined || entry.net === net || !pieceLayers.includes(entry.layer)) return;
-        if (!atLeast(gap(entryShape, shape), keepAway({ kind: 'wire', net: entry.net }, piece, net, [entry.layer]) + GUARD)) near.add(id);
+        if (!atLeast(gap(entryShape, shape), keepAway({ kind: 'wire', net: entry.net }, piece, net, [entry.layer], true) + GUARD)) near.add(id);
       });
     }
     for (const id of near) entryCounts[id] = (entryCounts[id] ?? 0) + delta;
   };
 
+  /**
+   * The copper of each routed net, by cell of 16 pitches square, for `near`; only with differential pairs. A piece is in
+   * every cell that its box overlaps, and the cells at the rim of the lattice also take what is beyond it.
+   */
+  const cells = profiles.pairs.length === 0 ? undefined : new Map<number, Map<NetId, Piece[]>>();
+  const cellSide = 16 * pitch;
+  const [cellsX, cellsY] = [Math.ceil(nx / 16), Math.ceil(ny / 16)];
+  const forEachCell = ({ minX, minY, maxX, maxY }: BBox, visit: (cell: number) => void): void => {
+    const cellAt = (value: number, origin: number, count: number): number => Math.min(count - 1, Math.max(0, Math.floor((value - origin * pitch) / cellSide)));
+    const [x0, x1] = [cellAt(minX, lattice.ix0, cellsX), cellAt(maxX, lattice.ix0, cellsX)];
+    for (let y = cellAt(minY, lattice.iy0, cellsY); y <= cellAt(maxY, lattice.iy0, cellsY); y++) for (let x = x0; x <= x1; x++) visit(y * cellsX + x);
+  };
+  const index = (net: NetId, pieces: readonly Piece[], delta: 1 | -1): void => {
+    if (cells === undefined) return;
+    for (const piece of pieces) {
+      forEachCell(bbox(capsule(piece.a, piece.b, piece.radius)), (key) => {
+        // A net is counted at most once, so its pieces in a cell all go with it.
+        if (delta < 0) {
+          cells.get(key)?.delete(net);
+          return;
+        }
+        const cell = cells.get(key) ?? new Map<NetId, Piece[]>();
+        cells.set(key, cell);
+        const own = cell.get(net);
+        if (own === undefined) cell.set(net, [piece]);
+        else own.push(piece);
+      });
+    }
+  };
+
   const count = (routed: RoutedNet, delta: 1 | -1): void => {
     const { net } = routed;
     const pieces = piecesOf(routed);
+    index(net, pieces, delta);
     const onLayer = layers.map((slotLayer) => pieces.filter((piece) => piece.layers.includes(slotLayer)));
     wireProbes.forEach((probe, profile) => {
       onLayer.forEach((own, slot) => countNodes(mapAt(wireMaps[profile]?.[slot]), probe, slotLayers[slot] ?? [], net, own, delta));
@@ -179,6 +235,28 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
     wire: (wireProfile, layerSlot, column) => countAt(wireMaps[wireProfile]?.[layerSlot], column),
     via: (viaProfile, column) => countAt(viaMaps[viaProfile], column),
     entry: (entrySegment) => countAt(entryCounts, entrySegment),
+    near: (wire, own) => {
+      if (cells === undefined) throw new RangeError('only a board with differential pairs has wires off the lattice');
+      const probe: ClearanceItem = { kind: 'wire', net: wire.net };
+      const found = new Set<NetId>();
+      wire.points.slice(1).forEach((b, at) => {
+        const a = wire.points[at] ?? b;
+        const centre = capsule(a, b, 0);
+        // The cells of every piece that the maps could count at a node on the centre line, as rho(R) < R + pitch.
+        forEachCell(bbox(capsule(a, b, wire.width / 2 + widestClearance + GUARD + pitch)), (key) => {
+          for (const [net, pieces] of cells.get(key) ?? []) {
+            if (found.has(net) || own.includes(net)) continue;
+            const isNear = (piece: Piece): boolean => {
+              if (!piece.layers.includes(wire.layer)) return false;
+              const R = wire.width / 2 + piece.radius + keepAway(probe, piece, net, [wire.layer], true) + GUARD;
+              return gap(centre, capsule(piece.a, piece.b, 0)) < rho(R, pitch) - EPS;
+            };
+            if (pieces.some(isNear)) found.add(net);
+          }
+        });
+      });
+      return found.size;
+    },
     history: {
       wire: (wireProfile, layerSlot, column) => (historyMaps === undefined ? 0 : countAt(historyMaps.wire[wireProfile]?.[layerSlot], column)),
       via: (viaProfile, column) => (historyMaps === undefined ? 0 : countAt(historyMaps.via[viaProfile], column)),
