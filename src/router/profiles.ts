@@ -1,7 +1,10 @@
 import type { Board, LayerId, NetId } from '../model/board.js';
 import type { ClearanceItem, Rules } from '../model/rules.js';
 
-/** What the wires of a class look like to the router. Classes with the same width and clearance share one. */
+/**
+ * What the wires of a class look like to the router. Classes with the same width and clearance share one, unless
+ * creepage rules tell their nets apart.
+ */
 export interface WireProfile {
   /** Index into `Profiles.wire`. */
   readonly id: number;
@@ -9,7 +12,10 @@ export interface WireProfile {
   readonly clearance: number;
 }
 
-/** What a via of a class looks like to the router. Classes with the same padstack and clearance share one. */
+/**
+ * What a via of a class looks like to the router. Classes with the same padstack and clearance share one, unless
+ * creepage rules tell their nets apart.
+ */
 export interface ViaProfile {
   /** Index into `Profiles.via`. */
   readonly id: number;
@@ -40,21 +46,36 @@ export interface Profiles {
 
 const NONE: readonly number[] = [];
 
-/** The profiles are in the order of the first net that has them, and the via profiles of a net in the order of its class. */
+/**
+ * The profiles are in the order of the first net that has them, and the via profiles of a net in the order of its class.
+ * Nets share a profile only if they are on the same sides of the same creepage rules, because the maps of a profile
+ * keep the creepage distances of one of its nets. A net on both sides of a rule keeps the creepage distance from the
+ * others on its sides as well, so it shares a profile with none.
+ */
 export function buildProfiles(board: Board, rules: Rules): Profiles {
   const wire: WireProfile[] = [];
   const via: ViaProfile[] = [];
+  /** The creepage group of each profile, by id: the sides that its nets take in the creepage rules, or its one net. */
+  const wireGroups: string[] = [];
+  const viaGroups: string[] = [];
+  const groupOf = (net: NetId): string =>
+    rules.creepageRules.some(({ netsA, netsB }) => netsA.has(net) && netsB.has(net))
+      ? `#${net}`
+      : rules.creepageRules.map(({ netsA, netsB }) => `${netsA.has(net) ? 'A' : ''}${netsB.has(net) ? 'B' : ''}`).join(',');
   const ids = board.nets.map(({ id: net, classId, pads }) => {
     const padstacks = board.classes[classId]?.vias ?? NONE;
     if (pads.length < 2 || padstacks.length === 0) return { wire: -1, vias: NONE };
     const own: ClearanceItem = { kind: 'wire', net };
     const clearance = rules.required(own, own);
     const width = rules.wireWidth(net);
-    const wireProfile = wire.find((other) => other.width === width && other.clearance === clearance) ?? { id: wire.length, width, clearance };
+    const group = groupOf(net);
+    const wireProfile =
+      wire.find((other) => other.width === width && other.clearance === clearance && wireGroups[other.id] === group) ?? { id: wire.length, width, clearance };
     wire[wireProfile.id] = wireProfile;
+    wireGroups[wireProfile.id] = group;
     const vias = padstacks.map((padstack) => {
       const layers = board.vias[padstack]?.layers ?? NONE;
-      const viaProfile = via.find((other) => other.via === padstack && other.clearance === clearance) ?? {
+      const viaProfile = via.find((other) => other.via === padstack && other.clearance === clearance && viaGroups[other.id] === group) ?? {
         id: via.length,
         diameter: board.vias[padstack]?.diameter ?? 0,
         clearance,
@@ -64,6 +85,7 @@ export function buildProfiles(board: Board, rules: Rules): Profiles {
         toLayer: layers.at(-1) ?? 0,
       };
       via[viaProfile.id] = viaProfile;
+      viaGroups[viaProfile.id] = group;
       return viaProfile.id;
     });
     return { wire: wireProfile.id, vias };

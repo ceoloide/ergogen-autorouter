@@ -90,7 +90,19 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   const entryBoxes = entryShapes.map(bbox);
   const meanSide = entryBoxes.reduce((sum, box) => sum + Math.max(box.maxX - box.minX, box.maxY - box.minY), 0) / Math.max(1, entryBoxes.length);
   const entryIndex = buildGridIndex(entryBoxes, Math.max(1, (Math.max(nx, ny) * pitch) / ENTRY_CELLS, meanSide));
-  const widestClearance = Math.max(0, ...profiles.wire.map(({ clearance }) => clearance));
+  const widestClearance = Math.max(0, ...profiles.wire.map(({ clearance }) => clearance), ...rules.creepageRules.map(({ clearance }) => clearance));
+  const hasCreepage = rules.creepageRules.length > 0;
+  const slotLayers = layers.map((layer) => [layer]);
+  /**
+   * The clearance between a probe on `probeLayers` and a piece of another net. A creepage distance on a layer that both
+   * share counts as a clearance, as a straight distance, which is never longer than the path over the surface.
+   */
+  const keepAway = (rule: ClearanceItem, { kind, layers: pieceLayers }: Piece, net: NetId, probeLayers: readonly LayerId[]): number => {
+    const piece: ClearanceItem = { kind, net };
+    const required = rules.required(rule, piece);
+    if (!hasCreepage) return required;
+    return pieceLayers.reduce((most, layer) => (probeLayers.includes(layer) ? Math.max(most, rules.creepageRequired(rule, piece, layer)) : most), required);
+  };
 
   const piecesOf = (net: RoutedNet): Piece[] => {
     const { wires, vias } = copperOf({ rules, profiles, lattice, access }, net);
@@ -105,12 +117,19 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
     ];
   };
 
-  /** Adds `delta` to the nodes where the legality rule forbids the probe because of any of the pieces. */
-  const countNodes = (map: Uint16Array, probe: { readonly radius: number; readonly rule: ClearanceItem }, net: NetId, pieces: readonly Piece[], delta: 1 | -1): void => {
+  /** Adds `delta` to the nodes where the legality rule forbids the probe, on `probeLayers`, because of any of the pieces. */
+  const countNodes = (
+    map: Uint16Array,
+    probe: { readonly radius: number; readonly rule: ClearanceItem },
+    probeLayers: readonly LayerId[],
+    net: NetId,
+    pieces: readonly Piece[],
+    delta: 1 | -1,
+  ): void => {
     const covered = new Map<number, Span[]>();
-    for (const { kind, a, b, radius } of pieces) {
-      const R = probe.radius + radius + rules.required(probe.rule, { kind, net }) + GUARD;
-      collectSpans(covered, lattice, a, b, rho(R, pitch) - EPS);
+    for (const piece of pieces) {
+      const R = probe.radius + piece.radius + keepAway(probe.rule, piece, net, probeLayers) + GUARD;
+      collectSpans(covered, lattice, piece.a, piece.b, rho(R, pitch) - EPS);
     }
     for (const [iy, spans] of covered) {
       const row = (iy - lattice.iy0) * nx - lattice.ix0;
@@ -126,14 +145,14 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   /** Adds `delta` to the entry segments of other nets that leave less than the clearance and the guard to the copper. */
   const countEntries = (net: NetId, pieces: readonly Piece[], delta: 1 | -1): void => {
     const near = new Set<number>();
-    for (const { layers: pieceLayers, kind, a, b, radius } of pieces) {
+    for (const piece of pieces) {
+      const { layers: pieceLayers, a, b, radius } = piece;
       const shape = capsule(a, b, radius);
       entryIndex.query(bbox(capsule(a, b, radius + widestClearance + GUARD)), (id) => {
         const entry = access.entries[id];
         const entryShape = entryShapes[id];
         if (entry === undefined || entryShape === undefined || entry.net === net || !pieceLayers.includes(entry.layer)) return;
-        const keepAway = rules.required({ kind: 'wire', net: entry.net }, { kind, net }) + GUARD;
-        if (!atLeast(gap(entryShape, shape), keepAway)) near.add(id);
+        if (!atLeast(gap(entryShape, shape), keepAway({ kind: 'wire', net: entry.net }, piece, net, [entry.layer]) + GUARD)) near.add(id);
       });
     }
     for (const id of near) entryCounts[id] = (entryCounts[id] ?? 0) + delta;
@@ -144,12 +163,12 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
     const pieces = piecesOf(routed);
     const onLayer = layers.map((slotLayer) => pieces.filter((piece) => piece.layers.includes(slotLayer)));
     wireProbes.forEach((probe, profile) => {
-      onLayer.forEach((own, slot) => countNodes(mapAt(wireMaps[profile]?.[slot]), probe, net, own, delta));
+      onLayer.forEach((own, slot) => countNodes(mapAt(wireMaps[profile]?.[slot]), probe, slotLayers[slot] ?? [], net, own, delta));
     });
     viaProbes.forEach((probe, profile) => {
       // A via is in the way of copper on its layers only, and of every other via if vias may not stack.
       const shares = (piece: Piece): boolean => piece.layers.some((layer) => probe.layers.includes(layer)) || (piece.kind === 'via' && !rules.allowStackedVias);
-      countNodes(mapAt(viaMaps[profile]), probe, net, pieces.filter(shares), delta);
+      countNodes(mapAt(viaMaps[profile]), probe, probe.layers, net, pieces.filter(shares), delta);
     });
     countEntries(net, pieces, delta);
   };
