@@ -43,9 +43,24 @@ interface Crowded {
   readonly vias: readonly RoutedVia[];
 }
 
-/** The net of the connection must be counted by the occupancy. */
+/**
+ * Both nets of a coupled pair are near every step and via of its centre line, so the probes of the pair count them
+ * there, and only more than those two is a conflict.
+ */
+const OWN_LEGS = 2;
+
+/** The net of the connection must be counted by the occupancy, and so must its partner if it is coupled. */
 function crowdedPlaces({ profiles, occupancy }: RouterContext, connection: RoutedConnection): Crowded {
-  const { net, steps, startEntry, endEntry } = connection;
+  const { net, steps, startEntry, endEntry, coupled } = connection;
+  if (coupled !== undefined) {
+    const { pair, steps: centre, vias } = coupled.route;
+    const wireProfile = profiles.pairs[pair]?.wire ?? -1;
+    return {
+      entries: [],
+      nodes: centre.filter(({ layerSlot, column }) => occupancy.wire(wireProfile, layerSlot, column) > OWN_LEGS),
+      vias: vias.filter(({ column, viaProfile }) => occupancy.via(viaProfile, column) > OWN_LEGS),
+    };
+  }
   const wireProfile = profiles.wireOf(net);
   const entries = [startEntry, endEntry].filter((entry) => entry !== null).filter((entry) => occupancy.entry(entry) > 0);
   // The net itself is one of those that are counted at its own nodes and vias. A wire passes a node only if there is
@@ -91,13 +106,23 @@ export function recordConflict(context: RouterContext, connection: RoutedConnect
   const { profiles, lattice, occupancy } = context;
   const { history } = occupancy;
   const { entries, nodes, vias } = crowdedPlaces(context, connection);
+  // A coupled pair raises the price for the pair and for each of its nets, which may be routed apart.
+  const pair = connection.coupled === undefined ? undefined : profiles.pairs[connection.coupled.route.pair];
+  const legs = pair === undefined ? [connection.net] : [pair.positive, pair.negative];
+  const wireProfiles = [...(pair === undefined ? [] : [pair.wire]), ...legs.map(profiles.wireOf)];
   for (const entry of entries) history.addEntry(entry, HISTORY_PER_CONFLICT);
   for (const layerSlot of lattice.layers.keys()) {
     const columns = nodes.filter((node) => node.layerSlot === layerSlot).map(({ column }) => column);
-    for (const column of columnsAround(lattice, columns)) history.addWire(profiles.wireOf(connection.net), layerSlot, column, HISTORY_PER_CONFLICT);
+    for (const column of columnsAround(lattice, columns)) {
+      for (const wireProfile of wireProfiles) history.addWire(wireProfile, layerSlot, column, HISTORY_PER_CONFLICT);
+    }
   }
-  for (const viaProfile of new Set(vias.map(({ viaProfile }) => viaProfile))) {
-    const columns = vias.filter((via) => via.viaProfile === viaProfile).map(({ column }) => column);
+  const viaProfiles = vias.flatMap(({ column, viaProfile }) => [
+    { column, viaProfile },
+    ...(pair === undefined ? [] : legs.map((net) => ({ column, viaProfile: profiles.viaOf(net) }))),
+  ]);
+  for (const viaProfile of new Set(viaProfiles.map(({ viaProfile }) => viaProfile))) {
+    const columns = viaProfiles.filter((via) => via.viaProfile === viaProfile).map(({ column }) => column);
     for (const column of columnsAround(lattice, columns)) history.addVia(viaProfile, column, HISTORY_PER_CONFLICT);
   }
 }

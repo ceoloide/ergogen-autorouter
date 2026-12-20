@@ -126,21 +126,24 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
   // The copper of a wire between two nodes is within a step of the nearer one, and a step is at most a diagonal.
   const wireSlack = lattice.pitch * Math.SQRT2;
 
-  const wire = profiles.wire.map(({ id, width }) => {
-    const probe: Probe = { kind: 'wire', net: netWith((net) => profiles.wireOf(net) === id, id) };
+  // The probe of a coupled pair keeps the clearances of both of its nets.
+  const probesOf = (kind: Probe['kind'], legs: readonly NetId[] | undefined, net: () => NetId): readonly Probe[] =>
+    (legs ?? [net()]).map((leg) => ({ kind, net: leg }));
+  const wire = profiles.wire.map(({ id, width, legs }) => {
+    const probes = probesOf('wire', legs, () => netWith((net) => profiles.wireOf(net) === id, id));
     return lattice.layers.map((slotLayer) => {
       const owners = emptyMap();
       const later: (() => void)[] = [];
       for (const item of items) {
         if (item.kind === 'via-keepout' || (item.layer !== null && item.layer !== slotLayer)) continue;
-        claimItem(owners, item, probe, width / 2, wireSlack, later);
+        for (const probe of probes) claimItem(owners, item, probe, width / 2, wireSlack, later);
       }
       for (const claimNearSlot of later) claimNearSlot();
       return owners;
     });
   });
-  const via = profiles.via.map(({ id, diameter, layers }) => {
-    const probe: Probe = { kind: 'via', net: netWith((net) => profiles.viasOf(net).includes(id), id) };
+  const via = profiles.via.map(({ id, diameter, layers, legs }) => {
+    const probes = probesOf('via', legs, () => netWith((net) => profiles.viasOf(net).includes(id), id));
     const owners = emptyMap();
     const later: (() => void)[] = [];
     for (const item of items) {
@@ -149,7 +152,7 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
       const sharesLayer = item.layer === null || layers.includes(item.layer);
       if (!sharesLayer && !(item.kind === 'via' && !rules.allowStackedVias)) continue;
       const { skeleton, radius } = item.shape;
-      claimItem(owners, sharesLayer ? item : { ...item, creepage: NO_CREEPAGE }, probe, diameter / 2, 0, later);
+      for (const probe of probes) claimItem(owners, sharesLayer ? item : { ...item, creepage: NO_CREEPAGE }, probe, diameter / 2, 0, later);
       // No via on a pad, not even on one of its own net.
       if (item.kind === 'pad') claim(owners, lattice, skeleton, diameter / 2 + radius + EPS, BLOCKED);
     }

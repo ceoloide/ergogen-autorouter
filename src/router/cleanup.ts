@@ -71,14 +71,17 @@ const viasOn = (viasAt: NetGraph['viasAt'], { layer, at }: Vertex): ViaStack[] =
  * Copper of a net is joined where centre lines share a point of the unit grid, at a vertex or not. A wire end or
  * a via centre also counts as joined to the pad, input wiring or plane that it is in, and a via to every plane that
  * it touches.
+ *
+ * A wire narrower than `widthOf` its net is a neck, which must end in a pad: it is not merged through one. The width
+ * is that of the class by default; that of the rules honours the width of a differential pair.
  */
-export function cleanupWiring(board: Board, routed: Wiring): Wiring {
+export function cleanupWiring(board: Board, routed: Wiring, widthOf: (net: NetId) => number = (net) => classWidth(board, net)): Wiring {
   const chains: Chain[] = [];
   const vias = new Set<Via>();
   for (const net of new Set([...routed.wires, ...routed.vias].map((item) => item.net))) {
     const graph = buildGraph(board, net, routed);
     prune(graph);
-    chains.push(...mergeWires(graph, net === null ? 0 : classWidth(board, net)));
+    chains.push(...mergeWires(graph, net === null ? 0 : widthOf(net)));
     for (const stacks of graph.viasAt.values()) for (const { vias: kept } of stacks) for (const via of kept) vias.add(via);
   }
   return {

@@ -73,17 +73,20 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
       entry: new Uint16Array(access.entries.length),
     });
 
-  /** A net of the profile stands for all of them, because the rules depend on the class only. */
-  const probeOf = (kind: 'wire' | 'via', hasProfile: (net: NetId) => boolean): ClearanceItem => ({
-    kind,
-    net: board.nets.find(({ id }) => hasProfile(id))?.id ?? null,
-  });
-  const wireProbes = profiles.wire.map(({ id, width }) => ({ radius: width / 2, rule: probeOf('wire', (net) => profiles.wireOf(net) === id) }));
-  const viaProbes = profiles.via.map(({ id, diameter, layers }) => ({
+  /**
+   * A net of the profile stands for all of them, because the rules depend on the class only. The probe of a coupled
+   * pair keeps the clearances of both of its nets.
+   */
+  const probeOf = (kind: 'wire' | 'via', legs: readonly NetId[] | undefined, hasProfile: (net: NetId) => boolean): readonly ClearanceItem[] =>
+    legs?.map((net) => ({ kind, net })) ?? [{ kind, net: board.nets.find(({ id }) => hasProfile(id))?.id ?? null }];
+  const wireProbes = profiles.wire.map(({ id, width, legs }) => ({ radius: width / 2, rules: probeOf('wire', legs, (net) => profiles.wireOf(net) === id) }));
+  const viaProbes = profiles.via.map(({ id, diameter, layers, legs }) => ({
     radius: diameter / 2,
-    rule: probeOf('via', (net) => profiles.viasOf(net).includes(id)),
+    rules: probeOf('via', legs, (net) => profiles.viasOf(net).includes(id)),
     layers,
   }));
+  /** The gap between the wires of each net of a differential pair and those of its partner, by net. */
+  const partners = new Map(profiles.pairs.flatMap(({ positive, negative, gap: pairGap }) => [[positive, { net: negative, gap: pairGap }], [negative, { net: positive, gap: pairGap }]] as const));
 
   const entryCounts = new Uint16Array(access.entries.length);
   const entryShapes = access.entries.map(({ anchor, end, width }) => capsule(anchor, end, width / 2));
@@ -99,7 +102,8 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
    */
   const keepAway = (rule: ClearanceItem, { kind, layers: pieceLayers }: Piece, net: NetId, probeLayers: readonly LayerId[]): number => {
     const piece: ClearanceItem = { kind, net };
-    const required = rules.required(rule, piece);
+    const partner = rule.net === null ? undefined : partners.get(rule.net);
+    const required = partner?.net === net && rule.kind === 'wire' && kind === 'wire' ? Math.max(partner.gap, rules.required(rule, piece)) : rules.required(rule, piece);
     if (!hasCreepage) return required;
     return pieceLayers.reduce((most, layer) => (probeLayers.includes(layer) ? Math.max(most, rules.creepageRequired(rule, piece, layer)) : most), required);
   };
@@ -120,7 +124,7 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   /** Adds `delta` to the nodes where the legality rule forbids the probe, on `probeLayers`, because of any of the pieces. */
   const countNodes = (
     map: Uint16Array,
-    probe: { readonly radius: number; readonly rule: ClearanceItem },
+    probe: { readonly radius: number; readonly rules: readonly ClearanceItem[] },
     probeLayers: readonly LayerId[],
     net: NetId,
     pieces: readonly Piece[],
@@ -128,7 +132,8 @@ export function createOccupancy(board: Board, rules: Rules, profiles: Profiles, 
   ): void => {
     const covered = new Map<number, Span[]>();
     for (const piece of pieces) {
-      const R = probe.radius + piece.radius + keepAway(probe.rule, piece, net, probeLayers) + GUARD;
+      const keep = probe.rules.reduce((most, rule) => Math.max(most, keepAway(rule, piece, net, probeLayers)), 0);
+      const R = probe.radius + piece.radius + keep + GUARD;
       collectSpans(covered, lattice, piece.a, piece.b, rho(R, pitch) - EPS);
     }
     for (const [iy, spans] of covered) {

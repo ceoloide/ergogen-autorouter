@@ -6,12 +6,13 @@ import { buildAccess } from './access.js';
 import { cleanupWiring } from './cleanup.js';
 import { type Clock, startClock } from './clock.js';
 import { type Axis, type RouterContext, type SearchScratch, createSearchScratch } from './context.js';
+import { type CoupledResult, type CoupledRouter, type CoupledTask, coupledTask, createCoupledRouter } from './diff-pair.js';
 import { type Lattice, buildLattice, pitchFor } from './lattice.js';
 import { conflictsOf, crowdedPadsOf, negotiatedCost, pressureOf, recordConflict } from './negotiate.js';
 import { netOrder } from './net-order.js';
 import { createOccupancy } from './occupancy.js';
 import { buildProfiles } from './profiles.js';
-import { type RoutedConnection, type RoutedNet, copperOf, toWiring } from './routed.js';
+import { type CoupledRoute, type RoutedConnection, type RoutedNet, copperOf, toWiring } from './routed.js';
 import { type CostModel, searchPath } from './search.js';
 import { type StaticMaps, buildStaticMaps } from './static-maps.js';
 import { type Batch, type ConnectionCopper, REGION_FINENESS, appendBatch, batchWiring, buildSubLattice, netsInside, netsNear, ownersOf, unroutedClusters, withFrozen } from './sublattice.js';
@@ -81,9 +82,10 @@ export interface RouteSession {
   /** The router copper after `cleanupWiring`, in an order that depends on the connections only. */
   wiring(): Wiring;
   /**
-   * Rips every connection that owns one of the items, and returns how many it ripped. The items are indices into the
-   * result of the last call of `wiring`. A connection owns a wire if their centre lines overlap over some length, and
-   * a via if it has one of the same padstack at the same point. For an item without an owner, every connection of its net is ripped.
+   * Rips every connection that owns one of the items, and the other net of a coupled differential pair with either of
+   * its nets, and returns how many it ripped. The items are indices into the result of the last call of `wiring`. A
+   * connection owns a wire if their centre lines overlap over some length, and a via if it has one of the same padstack
+   * at the same point. For an item without an owner, every connection of its net is ripped.
    * Throws `RangeError` for an item that does not exist.
    */
   drop(items: readonly { readonly kind: 'wire' | 'via'; readonly index: number }[]): number;
@@ -153,12 +155,17 @@ export function createRouteSession(
     routed.delete(tree.net); // The last one that was routed comes last.
     routed.set(tree.net, tree);
   };
-  const rip = (context: RouterContext, ripped: ReadonlySet<RoutedConnection>): void => {
-    for (const id of new Set([...ripped].map(({ net }) => net))) {
+  /** Rips the connections, and the other net of each coupled pair among them. Returns how many it ripped. */
+  const rip = (context: RouterContext, ripped: ReadonlySet<RoutedConnection>): number => {
+    const routes = new Set([...ripped].flatMap(({ coupled }) => (coupled === undefined ? [] : [coupled.route])));
+    const partners = [...routed.values()].flatMap(({ connections }) => connections.filter(({ coupled }) => coupled !== undefined && routes.has(coupled.route)));
+    const all = routes.size === 0 ? ripped : new Set([...ripped, ...partners]);
+    for (const id of new Set([...all].map(({ net }) => net))) {
       const { connections = [], missing = 0, cutOff = [] } = routed.get(id) ?? {};
-      const kept = connections.filter((connection) => !ripped.has(connection));
+      const kept = connections.filter((connection) => !all.has(connection));
       setRouted(context, { net: id, connections: kept, missing: missing + connections.length - kept.length, cutOff });
     }
+    return all.size;
   };
   /** The lattice of half the pitch. Null if there is none, or if `maxLatticeNodes` does not allow it. */
   const finerLattice = (): Lattice | null => {
@@ -192,6 +199,18 @@ export function createRouteSession(
     }
   };
   const toRoute = new Map(connectivity.filter((net) => net.unrouted > 0).map((net) => [net.net, net]));
+  /** The pairs to route as one, by both of their nets. */
+  const coupledTasks = new Map<NetId, CoupledTask>();
+  for (const pair of profiles.pairs) {
+    const task = coupledTask(pair, board, toRoute.get(pair.positive), toRoute.get(pair.negative));
+    if (task !== null) for (const net of [pair.positive, pair.negative]) coupledTasks.set(net, task);
+  }
+  /** Made for the context, and kept as long as it is used. */
+  let coupled: { readonly context: RouterContext; readonly router: CoupledRouter } | undefined;
+  const coupledRouterOf = (context: RouterContext): CoupledRouter => {
+    if (coupled?.context !== context) coupled = { context, router: createCoupledRouter(context) };
+    return coupled.router;
+  };
   /** A via can connect several planes at once, so the number of connections that were made does not tell. */
   const countMissing = (): number => [...toRoute.values()].reduce((sum, { net, unrouted }) => sum + (routed.get(net)?.missing ?? unrouted), 0);
   let lastWiring = EMPTY_WIRING;
@@ -253,6 +272,28 @@ export function createRouteSession(
       }
       return next.value;
     };
+    /** Routes a pair as one. Returns the connections of its two nets, null if there is no route, or the limit that stopped it. */
+    const connectPair = async (
+      context: RouterContext,
+      task: CoupledTask,
+      cost: CostModel,
+      skippedWindows: number,
+    ): Promise<readonly [RoutedConnection, RoutedConnection] | null | 'effort' | 'time'> => {
+      const search = coupledRouterOf(context).route(task, cost, effortLimit - expansions, skippedWindows);
+      let found: IteratorResult<void, CoupledResult>;
+      try {
+        do {
+          await clock.checkpoint();
+          if (isOver(clock, timeLimitMs)) return 'time';
+          found = search.next();
+        } while (!found.done);
+      } finally {
+        search.return({ legs: null, expansions: 0 });
+      }
+      expansions += found.value.expansions;
+      if (found.value.legs === null && expansions >= effortLimit) return 'effort';
+      return found.value.legs;
+    };
     /**
      * Stops early for a cheaper search (`coarsen`), stagnation (`stuck`) or a connection blocked by fixed
      * copper (`missing`). On the last attempt, keeps routing the other nets even if a connection is blocked.
@@ -270,9 +311,10 @@ export function createRouteSession(
         // A crossing on the coarser lattice incurs about half as many occupied steps. Keep its price
         // relative to a pair of vias, whose cost is independent of pitch.
         const cost = negotiatedCost(pressureOf(pass) * (lattice.k === 2 ? 2 : 1));
-        for (const id of order) {
+        /** Routes the net anew. Returns the limit that stopped it, if one did. */
+        const routeNet = async (id: NetId): Promise<'effort' | 'time' | undefined> => {
           const net = toRoute.get(id);
-          if (net === undefined || (!isFull && inConflict(context, [id]).length === 0)) continue;
+          if (net === undefined) return undefined;
           setRouted(context, { net: id, connections: [], missing: net.unrouted, cutOff: [] });
           const connections: RoutedConnection[] = [];
           // A net that is still in conflict may need a detour out of the windows that it was routed in before.
@@ -283,6 +325,35 @@ export function createRouteSession(
           }
           setRouted(context, { net: id, connections, ...outcome });
           await report('route');
+          return undefined;
+        };
+        /** The nets of the pairs that this pass has routed. */
+        const pairsDone = new Set<NetId>();
+        for (const id of order) {
+          if (!toRoute.has(id) || pairsDone.has(id)) continue;
+          const task = coupledTasks.get(id);
+          if (task === undefined) {
+            if (!isFull && inConflict(context, [id]).length === 0) continue;
+            const stopped = await routeNet(id);
+            if (stopped !== undefined) return stopped;
+            continue;
+          }
+          // Both nets of a pair are routed anew if either is in conflict: as one, or else each on its own.
+          const legs = [task.pair.positive, task.pair.negative];
+          for (const leg of legs) pairsDone.add(leg);
+          if (!isFull && inConflict(context, legs).length === 0) continue;
+          for (const leg of legs) setRouted(context, { net: leg, connections: [], missing: toRoute.get(leg)?.unrouted ?? 1, cutOff: [] });
+          const outcome = await connectPair(context, task, cost, pass - 1);
+          if (typeof outcome === 'string') return outcome;
+          if (outcome !== null) {
+            for (const connection of outcome) setRouted(context, { net: connection.net, connections: [connection], missing: 0, cutOff: [] });
+            await report('route');
+            continue;
+          }
+          for (const leg of legs) {
+            const stopped = await routeNet(leg);
+            if (stopped !== undefined) return stopped;
+          }
         }
         const found = inConflict(context, order);
         conflicts = found.length;
@@ -303,13 +374,20 @@ export function createRouteSession(
           // the price that history has put on those places, and the patience starts over.
           [isFull, hasRetried, fewest, fewestAt] = [true, true, conflicts, pass];
         }
-        for (const connection of found) recordConflict(context, connection);
+        // Once for both nets of a coupled pair.
+        const recorded = new Set<CoupledRoute>();
+        for (const connection of found) {
+          const route = connection.coupled?.route;
+          if (route !== undefined && recorded.has(route)) continue;
+          if (route !== undefined) recorded.add(route);
+          recordConflict(context, connection);
+        }
       }
     };
     const route = async (): Promise<StoppedBy> => {
       if (toRoute.size === 0) return 'converged';
       if (maxPasses < 1) return 'passes';
-      const order = netOrder(board, [...toRoute.keys()], seed);
+      const order = netOrder(board, [...toRoute.keys()], seed, profiles.pairs.map(({ positive, negative }) => [positive, negative] as const));
       let best: Attempt | null = null;
       /** Of the lattices that nets were routed on, the coarsest with the fewest connections that have no way past the fixed copper. */
       let open = { lattice, blocked: Infinity };
@@ -461,7 +539,7 @@ export function createRouteSession(
     run,
     wiring: () => {
       if (batches !== null) lastWiring = batchWiring(board, batches);
-      else lastWiring = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]));
+      else lastWiring = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]), (net) => rules.wireWidth(net));
       return lastWiring;
     },
     drop: (items) => {
@@ -476,8 +554,7 @@ export function createRouteSession(
       // The owners of all items are found before any of them is ripped.
       const connections = [...routed.values()].flatMap(({ net, connections }) => connections.map((connection) => ({ net, connection })));
       const ripped = new Set(items.flatMap((item) => ownedBy(connections, lastWiring, item, ({ net, connection }) => copperOf(context, { net, connections: [connection] }))));
-      rip(context, new Set([...ripped].map(({ connection }) => connection)));
-      return ripped.size;
+      return rip(context, new Set([...ripped].map(({ connection }) => connection)));
     },
     copper: connectionCopper,
     get pitch() {
