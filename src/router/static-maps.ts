@@ -1,7 +1,7 @@
 import { surfaceDistance } from '../geom/creepage.js';
-import { pointSkeletonDistance } from '../geom/distance.js';
+import { gap, pointSkeletonDistance } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
-import { type Ring, type Shape, type Skeleton, bbox, capsule, circle } from '../geom/shapes.js';
+import { type BBox, type Ring, type Shape, type Skeleton, bbox, capsule, circle } from '../geom/shapes.js';
 import { EPS, GUARD } from '../geom/units.js';
 import type { Board, LayerId, NetId } from '../model/board.js';
 import type { ClearanceItem, Rules } from '../model/rules.js';
@@ -107,19 +107,21 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
     return net.id;
   };
   /**
-   * Reserves the nodes where the probe, with this radius, is too close to the item. Those that only the creepage
-   * distance keeps away near a slot are left out if the path over the surface around the slot is longer than it by the
-   * guard band and `slack`. A probe whose copper reaches `slack` beyond its node cannot then come too close either.
+   * Reserves the nodes where the probe, with this radius, is too close to the item. Near a slot, the nodes that only the
+   * creepage distance keeps away are left to a claim in `later`, which is to run once the other claims of the map are
+   * in, so that it passes over the nodes that they block. It leaves out a node if the path over the surface around the
+   * slot is longer than the creepage distance by the guard band and `slack`. A probe whose copper reaches `slack` beyond
+   * its node cannot then come too close either.
    */
-  const claimItem = (owners: Owners, item: Item, probe: Probe, radius: number, slack: number): void => {
+  const claimItem = (owners: Owners, item: Item, probe: Probe, radius: number, slack: number, later: (() => void)[]): void => {
     const { shape, owner } = item;
     const reach = (clearance: number): number => rho(radius + shape.radius + clearance + GUARD, lattice.pitch) - EPS;
     const [required, creepage] = [item.required(probe), item.creepage(probe)];
-    if (creepage <= required) return claim(owners, lattice, shape.skeleton, reach(required), owner);
-    if (slots === null || !slots.near(shape, reach(creepage))) return claim(owners, lattice, shape.skeleton, reach(creepage), owner);
+    const around = creepage > required && slots !== null ? slots.around(shape, reach(creepage)) : null;
+    if (around === null) return claim(owners, lattice, shape.skeleton, reach(Math.max(required, creepage)), owner);
     claim(owners, lattice, shape.skeleton, reach(required), owner);
     const distance = creepage + GUARD + slack;
-    claim(owners, lattice, shape.skeleton, reach(creepage), owner, (at) => slots.surfaceDistance(circle(at, radius), shape, distance) < distance);
+    later.push(() => claim(owners, lattice, shape.skeleton, reach(creepage), owner, (at) => around(at, radius, distance) < distance));
   };
   // The copper of a wire between two nodes is within a step of the nearer one, and a step is at most a diagonal.
   const wireSlack = lattice.pitch * Math.SQRT2;
@@ -128,26 +130,30 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
     const probe: Probe = { kind: 'wire', net: netWith((net) => profiles.wireOf(net) === id, id) };
     return lattice.layers.map((slotLayer) => {
       const owners = emptyMap();
+      const later: (() => void)[] = [];
       for (const item of items) {
         if (item.kind === 'via-keepout' || (item.layer !== null && item.layer !== slotLayer)) continue;
-        claimItem(owners, item, probe, width / 2, wireSlack);
+        claimItem(owners, item, probe, width / 2, wireSlack, later);
       }
+      for (const claimNearSlot of later) claimNearSlot();
       return owners;
     });
   });
   const via = profiles.via.map(({ id, diameter, layers }) => {
     const probe: Probe = { kind: 'via', net: netWith((net) => profiles.viasOf(net).includes(id), id) };
     const owners = emptyMap();
+    const later: (() => void)[] = [];
     for (const item of items) {
       // Only what is on a layer of the via is in its way, and an input via anywhere at all if vias may not stack.
       // Creepage is over the surface of a layer that both have copper on.
       const sharesLayer = item.layer === null || layers.includes(item.layer);
       if (!sharesLayer && !(item.kind === 'via' && !rules.allowStackedVias)) continue;
       const { skeleton, radius } = item.shape;
-      claimItem(owners, sharesLayer ? item : { ...item, creepage: NO_CREEPAGE }, probe, diameter / 2, 0);
+      claimItem(owners, sharesLayer ? item : { ...item, creepage: NO_CREEPAGE }, probe, diameter / 2, 0, later);
       // No via on a pad, not even on one of its own net.
       if (item.kind === 'pad') claim(owners, lattice, skeleton, diameter / 2 + radius + EPS, BLOCKED);
     }
+    for (const claimNearSlot of later) claimNearSlot();
     return owners;
   });
 
@@ -178,11 +184,14 @@ const mayPass = (net: NetId, owner: number): boolean => owner === FREE || owner 
 
 /** The milled slots of a board with creepage rules, which the path over the surface between two pieces of copper goes around. */
 interface Slots {
-  /** Whether a slot is within `distance` of the shape. */
-  near(shape: Shape, distance: number): boolean;
-  /** The creepage distance between the shapes, around the slots and the outline: exact below `maxDistance`. */
-  surfaceDistance(a: Shape, b: Shape, maxDistance: number): number;
+  /**
+   * The creepage distance to the shape from a probe of this radius at a point within `reach` of its skeleton, around
+   * the slots and the outline: exact below `maxDistance`. Null if no slot is within `reach` of the shape.
+   */
+  around(shape: Shape, reach: number): ((at: Point, radius: number, maxDistance: number) => number) | null;
 }
+
+const overlap = (a: BBox, b: BBox): boolean => a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY;
 
 /**
  * Null without a creepage rule or a slot. Slots and outline are those that the verifier goes around: a cutout that is the
@@ -192,13 +201,23 @@ function slotsOf({ outline, cutouts }: Board, rules: Rules): Slots | null {
   const slots = cutouts.filter(({ exemptNet }) => exemptNet === null).map(({ shape }) => shape);
   if (rules.creepageRules.length === 0 || slots.length === 0) return null;
   const barriers = [...(outline?.enforced ? [outline.shape] : []), ...slots].flatMap(({ skeleton }) => (skeleton.kind === 'region' ? skeleton.rings : []));
-  const boxes = slots.map(bbox);
+  const slotBoxes = slots.map(bbox);
+  const edgeBoxes: BBox[] = [];
+  forEachEdge(barriers, (a, b) => edgeBoxes.push(bbox(capsule(a, b, 0))));
   return {
-    near: (shape, distance) => {
-      const { minX, minY, maxX, maxY } = bbox(shape);
-      return boxes.some((box) => box.minX <= maxX + distance && minX - distance <= box.maxX && box.minY <= maxY + distance && minY - distance <= box.maxY);
+    around: (shape, reach) => {
+      const box = bbox({ skeleton: shape.skeleton, radius: shape.radius + reach });
+      if (!slotBoxes.some((slot) => overlap(slot, box))) return null;
+      const edges = edgeBoxes.filter((edge) => overlap(edge, box));
+      const own = bbox({ skeleton: shape.skeleton, radius: 0 });
+      return (at, radius, maxDistance) => {
+        const probe = circle(at, radius);
+        // A straight path from the centre of the probe to the skeleton of the shape stays in this box. If no edge of a
+        // barrier comes into it, the path over the surface is the gap.
+        const span = { minX: Math.min(own.minX, at.x), minY: Math.min(own.minY, at.y), maxX: Math.max(own.maxX, at.x), maxY: Math.max(own.maxY, at.y) };
+        return edges.some((edge) => overlap(edge, span)) ? surfaceDistance(probe, shape, barriers, maxDistance) : gap(probe, shape);
+      };
     },
-    surfaceDistance: (a, b, maxDistance) => surfaceDistance(a, b, barriers, maxDistance),
   };
 }
 

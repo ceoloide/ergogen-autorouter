@@ -49,15 +49,19 @@ const NONE: readonly number[] = [];
 /**
  * The profiles are in the order of the first net that has them, and the via profiles of a net in the order of its class.
  * Nets share a profile only if they are on the same sides of the same creepage rules, because the maps of a profile
- * keep the creepage distances of one of its nets.
+ * keep the creepage distances of one of its nets. A net on both sides of a rule keeps the creepage distance from the
+ * others on its sides as well, so it shares a profile with none.
  */
 export function buildProfiles(board: Board, rules: Rules): Profiles {
   const wire: WireProfile[] = [];
   const via: ViaProfile[] = [];
-  /** The creepage group of each profile, by id: the sides that its nets take in the creepage rules. */
+  /** The creepage group of each profile, by id: the sides that its nets take in the creepage rules, or its one net. */
   const wireGroups: string[] = [];
   const viaGroups: string[] = [];
-  const groupOf = (net: NetId): string => rules.creepageRules.map(({ netsA, netsB }) => `${netsA.has(net) ? 'A' : ''}${netsB.has(net) ? 'B' : ''}`).join(',');
+  const groupOf = (net: NetId): string =>
+    rules.creepageRules.some(({ netsA, netsB }) => netsA.has(net) && netsB.has(net))
+      ? `#${net}`
+      : rules.creepageRules.map(({ netsA, netsB }) => `${netsA.has(net) ? 'A' : ''}${netsB.has(net) ? 'B' : ''}`).join(',');
   const ids = board.nets.map(({ id: net, classId, pads }) => {
     const padstacks = board.classes[classId]?.vias ?? NONE;
     if (pads.length < 2 || padstacks.length === 0) return { wire: -1, vias: NONE };

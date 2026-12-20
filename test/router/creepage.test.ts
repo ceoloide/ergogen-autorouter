@@ -48,14 +48,21 @@ async function route(board: Board, advanced: AdvancedRuleOptions): Promise<Wirin
   return session.wiring();
 }
 
-/** Whether a wire of the net may pass the node nearest to a point in µm, on a layer slot. */
-function wireLegalAt(board: Board, advanced: AdvancedRuleOptions, net: string, [x, y]: readonly [number, number], layerSlot = 0, options: RuleOptions = {}): boolean {
+/** Nets on both sides of one rule, which keep the creepage distance from each other. */
+const BOTH_SIDES = (nets: readonly string[]): AdvancedRuleOptions => ({ creepageRules: [{ netsA: nets, netsB: nets, clearanceUm: 2500 }] });
+
+type WireLegal = (net: string, at: readonly [number, number], layerSlot?: number) => boolean;
+
+/** Whether a wire of the net may pass the node nearest to a point in µm, on a layer slot, by static maps built once for the rules. */
+function wireLegality(board: Board, advanced: AdvancedRuleOptions, options: RuleOptions = {}): WireLegal {
   const rules = resolveRules(board, options, advanced);
   const profiles = buildProfiles(board, rules);
   const lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes: Infinity });
   const maps = buildStaticMaps(board, rules, profiles, lattice);
-  const id = netNamed(board, net);
-  return wireLegal(maps, id, profiles.wireOf(id), layerSlot, columnOf(lattice, Math.round((10 * x) / lattice.pitch), Math.round((10 * y) / lattice.pitch)));
+  return (net, [x, y], layerSlot = 0) => {
+    const id = netNamed(board, net);
+    return wireLegal(maps, id, profiles.wireOf(id), layerSlot, columnOf(lattice, Math.round((10 * x) / lattice.pitch), Math.round((10 * y) / lattice.pitch)));
+  };
 }
 
 /** The smallest gap in µm, on each layer, between the router wires of one net and the copper of the others. */
@@ -97,6 +104,14 @@ describe('profiles under creepage rules', () => {
     expect(split.via.map(({ via }) => via)).toEqual([0, 0]);
   });
 
+  it('gives each net on both sides of a rule a profile of its own', () => {
+    const board = fixture('mains-to-logic');
+    const ids = ['MAINS', 'LOGIC', 'SENSE'].map((name) => netNamed(board, name));
+    const profiles = buildProfiles(board, resolveRules(board, {}, BOTH_SIDES(['MAINS', 'LOGIC', 'SENSE'])));
+    expect(ids.map(profiles.wireOf)).toEqual([0, 1, 2]);
+    expect(ids.map(profiles.viaOf)).toEqual([0, 1, 2]);
+  });
+
   it('is the same with an empty list of rules as without one, down to every node of every map', () => {
     for (const name of ['mains-to-logic', 'slot', 'inner-layer'] as const) {
       const board = fixture(name);
@@ -125,54 +140,69 @@ describe('profiles under creepage rules', () => {
 describe('static maps under creepage rules', () => {
   it('keep a wire the creepage distance away from fixed copper of the other side, as a straight distance', () => {
     const board = fixture('mains-to-logic');
+    const [free, kept] = [wireLegality(board, {}), wireLegality(board, RULES['mains-to-logic'])];
     // 1500 above the centre of the LOGIC pad: 900 from its copper, which is enough clearance but not enough creepage.
-    expect(wireLegalAt(board, {}, 'MAINS', [20000, -15000])).toBe(true);
-    expect(wireLegalAt(board, RULES['mains-to-logic'], 'MAINS', [20000, -15000])).toBe(false);
+    expect(free('MAINS', [20000, -15000])).toBe(true);
+    expect(kept('MAINS', [20000, -15000])).toBe(false);
     // SENSE is on the same side of the rule as LOGIC, so it keeps only the clearance.
-    expect(wireLegalAt(board, RULES['mains-to-logic'], 'SENSE', [20000, -15000])).toBe(true);
+    expect(kept('SENSE', [20000, -15000])).toBe(true);
     // 3200 above: 2600 from the copper of the pad, more than 2500 + the guard band.
-    expect(wireLegalAt(board, RULES['mains-to-logic'], 'MAINS', [20000, -13300])).toBe(true);
+    expect(kept('MAINS', [20000, -13300])).toBe(true);
+  });
+
+  it('keep the creepage distance between nets on both sides of a rule, both ways', () => {
+    const board = fixture('mains-to-logic');
+    const kept = wireLegality(board, BOTH_SIDES(['MAINS', 'LOGIC']));
+    // 1500 below the centre of the MAINS pad at (5000, -15000), and 1500 above that of the LOGIC pad.
+    expect(kept('LOGIC', [5000, -16500])).toBe(false);
+    expect(kept('MAINS', [20000, -15000])).toBe(false);
+    // SENSE is on neither side.
+    expect(kept('SENSE', [5000, -16500])).toBe(true);
   });
 
   it('let a wire nearer than the creepage distance through the air where the path over the surface around a slot is long enough', () => {
     const board = fixture('slot');
-    const withoutSlot: Board = { ...board, cutouts: [] };
+    const [free, kept, withoutSlot] = [wireLegality(board, {}), wireLegality(board, RULES.slot), wireLegality({ ...board, cutouts: [] }, RULES.slot)];
     // The centre of HV1, 2500 from the centre of LV1 across the slot.
-    expect(wireLegalAt(board, RULES.slot, 'HV', [19000, -10000])).toBe(true);
-    expect(wireLegalAt(withoutSlot, RULES.slot, 'HV', [19000, -10000])).toBe(false);
+    expect(kept('HV', [19000, -10000])).toBe(true);
+    expect(withoutSlot('HV', [19000, -10000])).toBe(false);
     // On the same side of the slot as LV, 1400 from its pad and wire in a straight line that does not cross the slot.
-    expect(wireLegalAt(board, {}, 'HV', [23500, -8000])).toBe(true);
-    expect(wireLegalAt(board, RULES.slot, 'HV', [23500, -8000])).toBe(false);
+    expect(free('HV', [23500, -8000])).toBe(true);
+    expect(kept('HV', [23500, -8000])).toBe(false);
     // Past the end of the slot the path is straight again: 2900 from LV1 is legal only without the rule.
-    expect(wireLegalAt(board, {}, 'HV', [21500, -6600])).toBe(true);
-    expect(wireLegalAt(board, RULES.slot, 'HV', [21500, -6600])).toBe(false);
+    expect(free('HV', [21500, -6600])).toBe(true);
+    expect(kept('HV', [21500, -6600])).toBe(false);
   });
 
   it('keep the clearance through the air also where the slot relaxes the creepage distance', () => {
     // A wire from the centre of HV1 is 1900 from LV1 through the air: enough for a clearance of 200, not for one of 2000.
     const wider = fixture('slot', (dsn) => dsn.replace('(class Default HV LV (circuit (use_via V)) (rule (width 200) (clearance 200)))', '(class Default HV LV (circuit (use_via V)) (rule (width 200) (clearance 2000)))'));
     const center = [19000, -10000] as const;
-    expect(wireLegalAt(fixture('slot'), RULES.slot, 'HV', center, 0, { edgeClearance: 50 })).toBe(true);
-    expect(wireLegalAt(wider, RULES.slot, 'HV', center, 0, { edgeClearance: 50 })).toBe(false);
+    expect(wireLegality(fixture('slot'), RULES.slot, { edgeClearance: 50 })('HV', center)).toBe(true);
+    expect(wireLegality(wider, RULES.slot, { edgeClearance: 50 })('HV', center)).toBe(false);
   });
 
   it('keep the creepage distance on outer layers only, by default', () => {
     const board = fixture('inner-layer');
     // Between two pads of the wall, 750 from each: enough clearance on every layer, not enough creepage on F and B.
     const between = [20000, -15000] as const;
-    expect([0, 1, 2, 3].map((slot) => wireLegalAt(board, {}, 'HV', between, slot))).toEqual([true, true, true, true]);
-    expect([0, 1, 2, 3].map((slot) => wireLegalAt(board, RULES['inner-layer'], 'HV', between, slot))).toEqual([false, true, true, false]);
-    const everywhere = { creepageRules: [{ netsA: ['HV'], netsB: WALL, clearanceUm: 2500, outerLayersOnly: false }] };
-    expect([0, 1, 2, 3].map((slot) => wireLegalAt(board, everywhere, 'HV', between, slot))).toEqual([false, false, false, false]);
+    const onLayers = (advanced: AdvancedRuleOptions): boolean[] => {
+      const legal = wireLegality(board, advanced);
+      return [0, 1, 2, 3].map((slot) => legal('HV', between, slot));
+    };
+    expect(onLayers({})).toEqual([true, true, true, true]);
+    expect(onLayers(RULES['inner-layer'])).toEqual([false, true, true, false]);
+    expect(onLayers({ creepageRules: [{ netsA: ['HV'], netsB: WALL, clearanceUm: 2500, outerLayersOnly: false }] })).toEqual([false, false, false, false]);
   });
 });
 
 describe('occupancy under creepage rules', () => {
   /**
-   * How many nets keep a wire and a via of MAINS from the node 2000 below a SENSE wire on F along y = -11000, on F and
-   * B. That is enough clearance, but not enough creepage on F.
+   * How many nets keep a wire and a via of the probed net, MAINS unless named, from the node 2000 below a wire of the
+   * stamped net, SENSE unless named, on F along y = -11000, on F and B. That is enough clearance, but not enough
+   * creepage on F.
    */
-  function countsBelowSense(advanced: AdvancedRuleOptions): { wire: number[]; via: number } {
+  function countsBelow(advanced: AdvancedRuleOptions, stamped = 'SENSE', probed = 'MAINS'): { wire: number[]; via: number } {
     const board = fixture('mains-to-logic');
     const rules = resolveRules(board, {}, advanced);
     const profiles = buildProfiles(board, rules);
@@ -180,20 +210,29 @@ describe('occupancy under creepage rules', () => {
     const maps = buildStaticMaps(board, rules, profiles, lattice);
     const occupancy = createOccupancy(board, rules, profiles, maps, buildAccess(board, rules, profiles, maps));
     const node = (x: number, y: number): number => columnOf(lattice, Math.round((10 * x) / lattice.pitch), Math.round((10 * y) / lattice.pitch));
-    const sense = netNamed(board, 'SENSE');
+    const stampedNet = netNamed(board, stamped);
     const [from, to] = [node(10000, -11000), node(30000, -11000)];
     const steps = Array.from({ length: to - from + 1 }, (_, index) => ({ layerSlot: 0, column: from + index }));
-    occupancy.stamp({ net: sense, connections: [{ net: sense, steps, startEntry: null, endEntry: null, planeDrop: false }] });
-    const mains = netNamed(board, 'MAINS');
+    occupancy.stamp({ net: stampedNet, connections: [{ net: stampedNet, steps, startEntry: null, endEntry: null, planeDrop: false }] });
+    const probedNet = netNamed(board, probed);
     const below = node(20000, -13000);
-    return { wire: lattice.layers.map((_, slot) => occupancy.wire(profiles.wireOf(mains), slot, below)), via: occupancy.via(profiles.viaOf(mains), below) };
+    return {
+      wire: lattice.layers.map((_, slot) => occupancy.wire(profiles.wireOf(probedNet), slot, below)),
+      via: occupancy.via(profiles.viaOf(probedNet), below),
+    };
   }
 
   it('counts routed copper of the other side within the creepage distance, on the layers that it is on', () => {
-    expect(countsBelowSense({})).toEqual({ wire: [0, 0], via: 0 });
-    expect(countsBelowSense(RULES['mains-to-logic'])).toEqual({ wire: [1, 0], via: 1 });
+    expect(countsBelow({})).toEqual({ wire: [0, 0], via: 0 });
+    expect(countsBelow(RULES['mains-to-logic'])).toEqual({ wire: [1, 0], via: 1 });
     // A rule between MAINS and LOGIC only leaves SENSE out.
-    expect(countsBelowSense({ creepageRules: [{ netsA: ['MAINS'], netsB: ['LOGIC'], clearanceUm: 2500 }] })).toEqual({ wire: [0, 0], via: 0 });
+    expect(countsBelow({ creepageRules: [{ netsA: ['MAINS'], netsB: ['LOGIC'], clearanceUm: 2500 }] })).toEqual({ wire: [0, 0], via: 0 });
+  });
+
+  it('counts routed copper of a net on both sides of a rule for the others on its sides', () => {
+    expect(countsBelow(BOTH_SIDES(['MAINS', 'LOGIC']), 'MAINS', 'LOGIC')).toEqual({ wire: [1, 0], via: 1 });
+    expect(countsBelow(BOTH_SIDES(['MAINS', 'LOGIC']), 'LOGIC', 'MAINS')).toEqual({ wire: [1, 0], via: 1 });
+    expect(countsBelow(BOTH_SIDES(['MAINS', 'LOGIC']), 'MAINS', 'SENSE')).toEqual({ wire: [0, 0], via: 0 });
   });
 });
 
@@ -203,6 +242,18 @@ describe('routing under creepage rules, verified with the creepage rules', () =>
     const advanced = RULES[name];
     const wiring = await route(board, advanced);
     const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    expect(report.unrouted).toBe(0);
+    expect(report.routerIntroduced).toEqual([]);
+    expect(report.constraints).toEqual([]);
+  });
+
+  it('keeps the creepage distance between nets on both sides of a rule', async () => {
+    // SENSE moves to where the straight line between its pads passes 1500 above the centre of the MAINS pad at (5000, -15000).
+    const board = fixture('mains-to-logic', (dsn) =>
+      dsn.replace('(pin Through s1 10000 -11000)', '(pin Through s1 1500 -13500)').replace('(pin Through s2 30000 -11000)', '(pin Through s2 9000 -13500)'),
+    );
+    const advanced = BOTH_SIDES(['MAINS', 'SENSE']);
+    const report = verifyBoardWithConstraints(board, await route(board, advanced), {}, advanced);
     expect(report.unrouted).toBe(0);
     expect(report.routerIntroduced).toEqual([]);
     expect(report.constraints).toEqual([]);
