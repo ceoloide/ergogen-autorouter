@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { pointSkeletonDistance } from '../../../src/geom/distance.js';
 import type { Point } from '../../../src/geom/point.js';
 import { boardOutline, flattenArc } from '../../../src/kicad/outline.js';
 import { parseKicadPcb } from '../../../src/kicad/parse.js';
@@ -16,6 +17,17 @@ function outlineOf(body: string): ReturnType<typeof boardOutline> {
 
 const messages = (body: string): string[] => outlineOf(body).diagnostics.map(({ code, message }) => `${code}: ${message}`);
 const mm = (x: number, y: number): Point => ({ x: x * 10_000, y: (0 - y) * 10_000 });
+
+/** The distance from p to the nearest edge of the polyline, closed if `closed`. */
+function polylineDistance(p: Point, points: readonly Point[], closed: boolean): number {
+  const edges = closed ? points.length : points.length - 1;
+  let nearest = Infinity;
+  for (let index = 0; index < edges; index++) {
+    const a = points[index] ?? p;
+    nearest = Math.min(nearest, pointSkeletonDistance(p, { kind: 'segment', a, b: points[(index + 1) % points.length] ?? a }));
+  }
+  return nearest;
+}
 
 describe('boardOutline', () => {
   it('gives two separate outlines two rings of one boundary', () => {
@@ -111,9 +123,72 @@ describe('boardOutline', () => {
     ]);
   });
 
-  it('reports kicad-outline-unsupported for a Bézier curve', () => {
-    expect(messages(`${rect(0, 0, 20, 20)} (gr_curve (pts (xy 0 0) (xy 5 -5) (xy 10 -5) (xy 20 0)) ${edge})`)).toEqual([
-      'kicad-outline-unsupported: gr_curve: a Bézier curve cannot be an outline',
+  it('chains a Bézier curve, flattened within 1 µm of the curve', () => {
+    // A lens: the chord from (0, 0) to (20, 0) mm and a curve back over it, y down.
+    const { rings, diagnostics } = outlineOf(`${line(0, 0, 20, 0)} (gr_curve (pts (xy 20 0) (xy 15 -8) (xy 5 -8) (xy 0 0)) ${edge})`);
+    expect(diagnostics).toEqual([]);
+    const [ring = []] = rings;
+    const [p0, p1, p2, p3] = [mm(20, 0), mm(15, -8), mm(5, -8), mm(0, 0)];
+    const at = (t: number): Point => {
+      const [a, b, c, d] = [(1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3];
+      return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y };
+    };
+    const curve = Array.from({ length: 4001 }, (_, index) => at(index / 4000));
+    const curved = ring.filter(({ y }) => y !== 0);
+    expect(curved.length).toBeGreaterThan(50);
+    // Within 0.9 µm, and 0.07 µm of snapping.
+    for (const point of curve) expect(polylineDistance(point, ring, true)).toBeLessThanOrEqual(9 + Math.SQRT1_2);
+    for (const [index, point] of ring.entries()) {
+      const next = ring[(index + 1) % ring.length] ?? point;
+      if (point.y === 0 && next.y === 0) continue;
+      expect(polylineDistance(point, curve, false)).toBeLessThanOrEqual(Math.SQRT1_2 + 0.1);
+      expect(polylineDistance({ x: (point.x + next.x) / 2, y: (point.y + next.y) / 2 }, curve, false)).toBeLessThanOrEqual(9 + Math.SQRT1_2);
+    }
+  });
+
+  it('takes a Bézier curve whose control points are its ends as a line, and places an fp_curve with its footprint', () => {
+    const square = `${line(0, 0, 10, 0)} ${line(10, 0, 10, 10)} ${line(10, 10, 0, 10)}`;
+    expect(outlineOf(`${square} (gr_curve (pts (xy 0 10) (xy 0 10) (xy 0 0) (xy 0 0)) ${edge})`)).toEqual({
+      rings: [[mm(0, 0), mm(10, 0), mm(10, 10), mm(0, 10)]],
+      cutouts: [],
+      diagnostics: [],
+    });
+    const cutout = footprint('H1', '5 5 90', `(fp_curve (pts (xy -1 0) (xy -1 -1) (xy 1 -1) (xy 1 0)) ${edge}) (fp_line (start 1 0) (end -1 0) ${edge})`);
+    const [hole = []] = outlineOf(`${square} ${line(0, 10, 0, 0)} ${cutout}`).cutouts;
+    // Turned by 90°, the chord runs from (5, 6) to (5, 4) mm and the curve bulges towards x = 4.25 mm.
+    expect(hole).toContainEqual(mm(5, 6));
+    expect(hole).toContainEqual(mm(5, 4));
+    expect(Math.min(...hole.map(({ x }) => x))).toBe(42_500);
+  });
+
+  it('reports kicad-outline-unsupported for a Bézier curve of other than 4 points', () => {
+    expect(messages(`${rect(0, 0, 20, 20)} (gr_curve (pts (xy 0 0) (xy 5 -5) (xy 20 0)) ${edge})`)).toEqual([
+      'kicad-outline-unsupported: gr_curve: a Bézier curve needs 4 points, not 3',
+    ]);
+  });
+
+  it('joins two ends at most 10 µm apart at their mid point, with a warning', () => {
+    // The corner at (10, 10) mm is drawn 3 µm short in x, and the one at (0, 0) 10 µm off in y.
+    const body = `${line(0, 0, 10, 0)} ${line(10, 0, 10, 10)} ${line(10.003, 10, 0, 10)} ${line(0, 10, 0, 0.01)}`;
+    expect(outlineOf(body)).toEqual({
+      rings: [[mm(0, 0.005), mm(10, 0), mm(10.0015, 10), mm(0, 10)]],
+      cutouts: [],
+      diagnostics: [{ severity: 'warning', code: 'kicad-outline-gap-closed', message: '2 gaps of up to 10.0 µm between Edge.Cuts ends are closed', path: 'kicad_pcb/Edge.Cuts' }],
+    });
+    expect(warningCodes(kicadBoard(body))).toEqual(['kicad-outline-gap-closed']);
+  });
+
+  it('leaves open two ends more than 10 µm apart, and three ends that are each that close to two others', () => {
+    const square = `${line(0, 0, 10, 0)} ${line(10, 0, 10, 10)} ${line(10, 10, 0, 10)}`;
+    expect(messages(`${square} ${line(0, 10, 0, 0.011)}`)).toEqual([
+      'kicad-outline-open: Edge.Cuts: the outline is open at (0 mm, 0 mm)',
+      'kicad-outline-open: Edge.Cuts: the outline is open at (0 mm, 0.011 mm)',
+    ]);
+    expect(messages(`${square} ${line(0, 10, 0, 0.005)} ${line(0.005, 0, -5, -5)}`)).toEqual([
+      'kicad-outline-open: Edge.Cuts: the outline is open at (0 mm, 0 mm)',
+      'kicad-outline-open: Edge.Cuts: the outline is open at (0 mm, 0.005 mm)',
+      'kicad-outline-open: Edge.Cuts: the outline is open at (0.005 mm, 0 mm)',
+      'kicad-outline-open: Edge.Cuts: the outline is open at (-5 mm, -5 mm)',
     ]);
   });
 

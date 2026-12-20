@@ -21,11 +21,14 @@ const DEFAULT_LEDGER_FILE = fileURLToPath(new URL('../../../bench/parity-ledger.
 /** For a board of ergogen-bench, whose catalog has no time budget. */
 const ERGOGEN_TIMEOUT_SECONDS = 600;
 
-/** The sets of ergogen-bench, as priorities in its catalog. */
+/** The sets of ergogen-bench, as priorities in its catalog. `gated` is every set with a gate of its own. */
 const ERGOGEN_SETS: ReadonlyMap<string, readonly string[]> = new Map([
   ['required', ['required-goal']],
   ['secondary', ['ergogen-corpus']],
-  ['all', ['required-goal', 'ergogen-corpus']],
+  ['harvest', ['corpus-harvest']],
+  ['split', ['corpus-split']],
+  ['gated', ['required-goal', 'corpus-harvest', 'corpus-split']],
+  ['all', ['required-goal', 'ergogen-corpus', 'corpus-harvest', 'corpus-split']],
 ]);
 
 /** The limits of `--effort-limit`, `--max-passes` and `--max-lattice-nodes`, for the boards that the flags are given for. */

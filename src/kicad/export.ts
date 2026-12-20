@@ -3,10 +3,11 @@ import type { Dec, DsnArea, DsnDocument, DsnPin, DsnPinRef, DsnShape, DsnXY } fr
 import { writeDsn } from '../dsn/write.js';
 import type { FinePoint } from '../geom/transform.js';
 import { rotationFromDecimalDegrees } from '../geom/trig.js';
-import { decimalToFine, decimalToUnits } from '../geom/units.js';
+import { decimalToFine, decimalToUnits, umToUnits } from '../geom/units.js';
 import { buildBoard } from '../model/build-board.js';
 import type { RuleOptions } from '../model/rules.js';
 import { viaPadstackName } from '../model/via-name.js';
+import { type CopperKeepout, copperKeepouts, padKeepouts } from './copper.js';
 import type { KicadFootprint, KicadPad, KicadPcb, KicadXY } from './document.js';
 import { KicadPcbError } from './errors.js';
 import { UNITS_PER_MM, boardOutline } from './outline.js';
@@ -49,9 +50,10 @@ export function kicadPcbToDsn(pcbText: string): string {
 
 /**
  * The DSN document of a board of 1 to 4 copper layers: what `loadBoard` must read as the board that KiCad's own DSN
- * export describes, except that holes keep their drill size (see `KICAD_DEFAULT_RULES`) and zones map as `zoneAreas`
- * says. Never throws; `document` is absent iff an error diagnostic is present. Every construct that it cannot export
- * is an error.
+ * export describes, except that holes keep their drill size (see `KICAD_DEFAULT_RULES`), zones map as `zoneAreas`
+ * says, and keepouts hold tracks the net class's clearance away from copper graphics and texts, and a pad's own
+ * clearance away from a pad without a net, as `copperKeepouts` and `padKeepouts` say. Never throws; `document` is
+ * absent iff an error diagnostic is present. Every construct that it cannot export is an error.
  */
 export function exportKicadPcb(pcb: KicadPcb): { document?: DsnDocument; diagnostics: Diagnostic[] } {
   try {
@@ -190,6 +192,13 @@ class Exporter {
     const outline = boardOutline(this.pcb);
     this.diagnostics.push(...outline.diagnostics);
     const footprints = this.pcb.footprints.map((footprint) => this.footprint(footprint));
+    const clearance = umToUnits(Number(CLASS.clearance));
+    const keepouts = [copperKeepouts(this.pcb, clearance), ...this.pcb.footprints.map((footprint) => padKeepouts(footprint, this.layers, clearance))].flatMap(
+      ({ keepouts: areas, diagnostics }) => {
+        this.diagnostics.push(...diagnostics);
+        return areas;
+      },
+    );
     if (this.hasErrors()) return { diagnostics: this.diagnostics };
 
     const vias = this.viaPadstacks();
@@ -208,7 +217,7 @@ class Exporter {
         wires: wires.map((wire, index) => withNet(wire, wireNets[index])),
         vias: viaItems.map((via, index) => withNet(via, viaNets[index])),
       };
-      return this.document(outline, footprints, vias, wiring);
+      return this.document(outline, footprints, vias, wiring, keepouts);
     };
 
     // The board as tagged gives the copper of every pad and track, from which the tracks take their nets.
@@ -362,6 +371,7 @@ class Exporter {
     footprints: readonly ReturnType<Exporter['footprint']>[],
     vias: ReturnType<Exporter['viaPadstacks']>,
     wiring: DsnDocument['wiring'],
+    keepouts: readonly CopperKeepout[],
   ): DsnDocument {
     const ringPoints = (ring: readonly { x: number; y: number }[]): DsnXY[] => ring.map(({ x, y }) => ({ x: unitsText(x), y: unitsText(y) }));
     // An outline and its holes as windows.
@@ -395,6 +405,7 @@ class Exporter {
         keepouts: [
           ...outline.cutouts.map((cutout) => area('signal', [cutout])),
           ...this.zones.flatMap(({ kind, layer, rings }) => (kind === 'keepout' ? [area(layer, rings)] : [])),
+          ...keepouts.map(({ layer, rings }) => area(layer, rings)),
         ],
         viaKeepouts: this.zones.flatMap(({ kind, layer, rings }) => (kind === 'via_keepout' ? [area(layer, rings)] : [])),
         vias: [defaultVia],

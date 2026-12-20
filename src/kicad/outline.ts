@@ -15,6 +15,15 @@ export const CHORD_TOLERANCE = 9;
 /** An arc whose mid point is at most this far from the segment between its ends, in units, is that segment. */
 const FLAT_ARC = 10;
 
+/**
+ * The widest gap between two ends of Edge.Cuts lines, arcs or curves that still joins them, in units: 10 µm. KiCad
+ * writes the ends of an outline drawn in another tool a few µm apart; a wider gap leaves the outline open.
+ */
+export const OUTLINE_GAP = 100;
+
+/** Halvings of a Bézier curve at most, so that a curve with an unbounded coordinate still ends. */
+const MAX_BEZIER_DEPTH = 32;
+
 const sub = (a: FinePoint, b: FinePoint): FinePoint => ({ x: a.x - b.x, y: a.y - b.y });
 const length = ({ x, y }: FinePoint): number => Math.sqrt(x * x + y * y);
 
@@ -87,6 +96,33 @@ export function circlePoints(center: FinePoint, start: FinePoint, tolerance: num
   return quarter.flatMap((from, index) => flattenArc(center, from, quarter[(index + 1) % 4] ?? start, tolerance).slice(0, -1));
 }
 
+/**
+ * The vertices of the cubic Bézier curve with these control points, both ends included, such that no chord is more
+ * than `tolerance` units from the curve. A piece of the curve lies within the hull of its control points, so it is
+ * halved at its mid point until both inner control points of each piece are that close to its chord.
+ */
+export function bezierPoints(controls: readonly [FinePoint, FinePoint, FinePoint, FinePoint], tolerance: number): FinePoint[] {
+  const points = [controls[0]];
+  const mid = (a: FinePoint, b: FinePoint): FinePoint => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const flatten = (p0: FinePoint, p1: FinePoint, p2: FinePoint, p3: FinePoint, depth: number): void => {
+    const chord = { kind: 'segment', a: p0, b: p3 } as const;
+    if (depth === MAX_BEZIER_DEPTH || (pointSkeletonDistance(p1, chord) <= tolerance && pointSkeletonDistance(p2, chord) <= tolerance)) {
+      points.push(p3);
+      return;
+    }
+    const p01 = mid(p0, p1);
+    const p12 = mid(p1, p2);
+    const p23 = mid(p2, p3);
+    const p012 = mid(p01, p12);
+    const p123 = mid(p12, p23);
+    const middle = mid(p012, p123);
+    flatten(p0, p01, p012, middle, depth + 1);
+    flatten(middle, p123, p23, p3, depth + 1);
+  };
+  flatten(...controls, 0);
+  return points;
+}
+
 /** Maps a point in millimetres as written, y down, to units with y up, through a footprint's placement if there is one. */
 export type ToBoard = (point: KicadXY) => FinePoint;
 
@@ -156,9 +192,11 @@ interface Graphic {
 }
 
 /**
- * The outline that the Edge.Cuts graphics of the board and of its footprints draw. Closed graphics are loops; lines and
- * arcs chain into loops by equal ends after snapping. A loop inside no other is a ring of the boundary; a loop inside a
- * ring and in no other loop is a cutout of its own. Without any graphic there is no outline and one warning.
+ * The outline that the Edge.Cuts graphics of the board and of its footprints draw. Closed graphics are loops; lines,
+ * arcs and Bézier curves chain into loops by equal ends after snapping, and two ends that would each be open join at
+ * their mid point if they are at most `OUTLINE_GAP` apart, with a warning. A loop inside no other is a ring of the
+ * boundary; a loop inside a ring and in no other loop is a cutout of its own. Without any graphic there is no outline
+ * and one warning.
  */
 export function boardOutline(pcb: KicadPcb): BoardOutline {
   const graphics: Graphic[] = [
@@ -202,13 +240,31 @@ export function boardOutline(pcb: KicadPcb): BoardOutline {
       case 'poly':
         closed(ptsPoints(graphic.points, toBoard, CHORD_TOLERANCE));
         break;
-      case 'curve':
-        error('kicad-outline-unsupported', where, 'a Bézier curve cannot be an outline');
+      case 'curve': {
+        const [p0, p1, p2, p3, ...more] = graphic.points.map(toBoard);
+        if (p0 === undefined || p1 === undefined || p2 === undefined || p3 === undefined || more.length > 0) {
+          error('kicad-outline-unsupported', where, `a Bézier curve needs 4 points, not ${graphic.points.length}`);
+          break;
+        }
+        const points = distinct(bezierPoints([p0, p1, p2, p3], CHORD_TOLERANCE).map(snap), false);
+        if (points.length < 2) break; // It has no length.
+        if (same(points[0] ?? p0, points.at(-1) ?? p0)) closed(points);
+        else pieces.push(points);
         break;
+      }
     }
   }
+  const gaps = closeGaps(pieces);
+  if (gaps.length > 0) {
+    diagnostics.push({
+      severity: 'warning',
+      code: 'kicad-outline-gap-closed',
+      message: `${gaps.length} gaps of up to ${(Math.max(...gaps) / 10).toFixed(1)} µm between Edge.Cuts ends are closed`,
+      path: 'kicad_pcb/Edge.Cuts',
+    });
+  }
   for (const loop of chain(pieces, (message) => error('kicad-outline-open', 'Edge.Cuts', message))) addLoop(loop, `the loop at ${describe(loop)}`);
-  if (diagnostics.length > 0) return { rings: [], cutouts: [], diagnostics };
+  if (diagnostics.some(({ severity }) => severity === 'error')) return { rings: [], cutouts: [], diagnostics };
   if (loops.length === 0) {
     const warning: Diagnostic = { severity: 'warning', code: 'kicad-outline-missing', message: 'the board has no Edge.Cuts outline: it is exported without a boundary', path: 'kicad_pcb/Edge.Cuts' };
     return { rings: [], cutouts: [], diagnostics: [warning] };
@@ -220,6 +276,60 @@ export function boardOutline(pcb: KicadPcb): BoardOutline {
 interface End {
   readonly piece: number;
   readonly atStart: boolean;
+}
+
+/**
+ * Moves the ends that no other end meets to the mid point of the nearest such end, if it is at most `OUTLINE_GAP` away
+ * and it is the only one that near. Ends that meet are not moved, so that this only joins what would be open. Returns
+ * the widths of the gaps it closed.
+ */
+function closeGaps(pieces: Point[][]): number[] {
+  const endOf = ({ piece, atStart }: End): Point => (atStart ? pieces[piece]?.[0] : pieces[piece]?.at(-1)) ?? { x: 0, y: 0 };
+  const meeting = new Map<string, number>();
+  const all = pieces.flatMap((_, piece) => [true, false].map((atStart): End => ({ piece, atStart })));
+  for (const end of all) meeting.set(keyOf(endOf(end)), (meeting.get(keyOf(endOf(end))) ?? 0) + 1);
+  const open = all.filter((end) => meeting.get(keyOf(endOf(end))) === 1);
+
+  // Open ends by cell of a grid as wide as the largest gap, so that only the cells around an end hold its partners.
+  const cellOf = ({ x, y }: Point): [number, number] => [Math.floor(x / OUTLINE_GAP), Math.floor(y / OUTLINE_GAP)];
+  const cells = new Map<string, number[]>();
+  open.forEach((end, index) => {
+    const key = cellOf(endOf(end)).join(',');
+    cells.set(key, [...(cells.get(key) ?? []), index]);
+  });
+  const near = (index: number): number[] => {
+    const at = endOf(open[index] ?? { piece: 0, atStart: true });
+    const [cx, cy] = cellOf(at);
+    return [-1, 0, 1].flatMap((dx) =>
+      [-1, 0, 1].flatMap((dy) =>
+        (cells.get(`${cx + dx},${cy + dy}`) ?? []).filter((other) => {
+          const there = endOf(open[other] ?? { piece: 0, atStart: true });
+          return other !== index && (there.x - at.x) ** 2 + (there.y - at.y) ** 2 <= OUTLINE_GAP ** 2;
+        }),
+      ),
+    );
+  };
+
+  const gaps: number[] = [];
+  const moves: { end: End; to: Point }[] = [];
+  open.forEach((end, index) => {
+    const [partner, ...more] = near(index);
+    // Each pair is joined once, by its first end, and only if neither end has another end that near.
+    if (partner === undefined || more.length > 0 || partner < index || near(partner).length !== 1) return;
+    const a = endOf(end);
+    const b = endOf(open[partner] ?? end);
+    const to = { x: roundHalfEven((a.x + b.x) / 2), y: roundHalfEven((a.y + b.y) / 2) };
+    gaps.push(Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2));
+    moves.push({ end, to }, { end: open[partner] ?? end, to });
+  });
+  for (const { end: { piece, atStart }, to } of moves) {
+    const points = pieces[piece] ?? [];
+    points[atStart ? 0 : points.length - 1] = to;
+  }
+  pieces.forEach((points, index) => {
+    pieces[index] = distinct(points, false);
+  });
+  return gaps;
 }
 
 /** Joins open pieces into loops at equal ends. Every end must meet exactly one other end. */
@@ -291,7 +401,7 @@ function nest(loops: readonly Point[][], diagnostics: Diagnostic[]): BoardOutlin
     const reported = other >= 0 && other < index && (rings[other] ?? []).some((point) => locate(point, ring) === 'inside');
     if (other >= 0 && !reported) error(`the outline loops at ${describe(ring)} and ${describe(rings[other] ?? [])} overlap`);
   });
-  return diagnostics.length > 0 ? { rings: [], cutouts: [], diagnostics } : { rings, cutouts, diagnostics };
+  return diagnostics.some(({ severity }) => severity === 'error') ? { rings: [], cutouts: [], diagnostics } : { rings, cutouts, diagnostics };
 }
 
 function describe(loop: readonly Point[]): string {

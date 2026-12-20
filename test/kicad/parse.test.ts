@@ -391,6 +391,87 @@ describe('pad layer sets (B16)', () => {
   });
 });
 
+describe('copper graphics, texts and pad clearances', () => {
+  const font = '(effects (font (size 1.5 1.2) (thickness 0.3)) (justify left mirror))';
+
+  it('reads graphics on copper layers with their nets, and texts with their fonts and justification', () => {
+    const pcb = parseClean(
+      board(`(gr_line (start 1 2) (end 3 4) (stroke (width 0.2) (type solid)) (layer "B.Cu") (net "GND"))
+  (gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu"))
+  (gr_line (start 1 2) (end 3 4) (stroke (width 0.2) (type solid)) (layer "F.SilkS"))
+  (gr_text "LOGO" (at 5 6 90) (layer "F.Cu") ${font})
+  (gr_text "LOGO" (at 5 6) (layer "B.Cu" knockout) (effects (font (size 1 1))))
+  (footprint "L:F" (layer "F.Cu") (at 10 10)
+    (property "Reference" "U1" (at 0 -2 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15))))
+    (fp_text user "note" (at 0 2) (layer "B.Cu") (effects (font (size 1 1))))
+    (fp_circle (center 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (fill no) (layer "F.Cu")))`),
+    );
+    expect(pcb.copperGraphics).toEqual([
+      { kind: 'line', start: { x: '1', y: '2' }, end: { x: '3', y: '4' }, width: '0.2', layer: 'B.Cu', net: 'GND' },
+      {
+        kind: 'poly',
+        points: [
+          { kind: 'xy', x: '0', y: '0' },
+          { kind: 'xy', x: '1', y: '0' },
+          { kind: 'xy', x: '1', y: '1' },
+        ],
+        width: '0',
+        fill: 'yes',
+        layer: 'F.Cu',
+      },
+      { kind: 'text', text: 'LOGO', at: { x: '5', y: '6', angle: '90' }, height: '1.5', width: '1.2', thickness: '0.3', justify: ['left', 'mirror'], layer: 'F.Cu' },
+      { kind: 'text', text: 'LOGO', at: { x: '5', y: '6' }, height: '1', width: '1', justify: [], layer: 'B.Cu', knockout: true },
+    ]);
+    expect(pcb.footprints[0]?.copperGraphics).toEqual([
+      { kind: 'text', text: 'U1', at: { x: '0', y: '-2', angle: '0' }, height: '1', width: '1', thickness: '0.15', justify: [], layer: 'F.Cu' },
+      { kind: 'text', text: 'note', at: { x: '0', y: '2' }, height: '1', width: '1', justify: [], layer: 'B.Cu' },
+      { kind: 'circle', center: { x: '0', y: '0' }, end: { x: '1', y: '0' }, width: '0.1', fill: 'no', layer: 'F.Cu' },
+    ]);
+  });
+
+  it.each([
+    ['hide', '(fp_text user "x" (at 0 0) (layer "F.Cu") hide (effects (font (size 1 1))))'],
+    ['(hide yes)', '(property "Value" "x" (at 0 0) (layer "F.Cu") (hide yes) (effects (font (size 1 1))))'],
+    ['hide in effects', '(fp_text user "x" (at 0 0) (layer "F.Cu") (effects (font (size 1 1)) hide))'],
+    ['(hide yes) in effects', '(fp_text user "x" (at 0 0) (layer "F.Cu") (effects (font (size 1 1)) (hide yes)))'],
+  ])('skips a text hidden by %s', (_, text) => {
+    expect(parseClean(board(`(footprint "L:F" (layer "F.Cu") (at 0 0) ${text})`)).footprints[0]?.copperGraphics).toEqual([]);
+  });
+
+  it('keeps a text whose string is "hide", or that is (hide no)', () => {
+    const texts = parseClean(
+      board(`(footprint "L:F" (layer "F.Cu") (at 0 0)
+    (fp_text user "hide" (at 0 0) (layer "F.Cu") (effects (font (size 1 1))))
+    (property "Value" "x" (at 0 0) (layer "F.Cu") (hide no) (effects (font (size 1 1)))))`),
+    ).footprints[0]?.copperGraphics;
+    expect(texts?.map((graphic) => (graphic.kind === 'text' ? graphic.text : graphic.kind))).toEqual(['hide', 'x']);
+  });
+
+  it('warns of another item on a copper layer, which it does not read', () => {
+    const pcb = parseClean(board('(gr_text_box "x" (start 0 0) (end 1 1) (layer "F.Cu") (effects (font (size 1 1))))'), [
+      'kicad-copper-item-unsupported',
+    ]);
+    expect(pcb.copperGraphics).toEqual([]);
+  });
+
+  it("reads a pad's own clearance", () => {
+    const pcb = parseClean(board('(footprint "L:F" (layer "F.Cu") (at 0 0) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (clearance 0.3)))'));
+    expect(pcb.footprints[0]?.pads[0]?.clearance).toBe('0.3');
+  });
+});
+
+describe('drills', () => {
+  const drill = (text: string): string => board(`(footprint "L:F" (layer "F.Cu") (at 0 0) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") ${text}))`);
+
+  it('reads (drill (offset …)) without a size as an offset of the copper, with no hole', () => {
+    expect(parseClean(drill('(drill (offset 0.5 -0.25))')).footprints[0]?.pads[0]?.drill).toEqual({ oval: false, width: '0', offset: { x: '0.5', y: '-0.25' } });
+  });
+
+  it.each(['(drill)', '(drill oval)', '(drill oval (offset 1 0))'])('refuses %s', (text) => {
+    expect(errorCodes(drill(text))).toEqual(['kicad-missing-value']);
+  });
+});
+
 describe('errors', () => {
   const table = '(net 0 "") (net 1 "GND")';
 

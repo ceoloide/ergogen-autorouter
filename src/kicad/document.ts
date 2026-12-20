@@ -34,11 +34,41 @@ export type KicadGraphicShape =
  */
 export type KicadGraphic = KicadGraphicShape & { readonly width?: Dec; readonly fill?: string };
 
+/**
+ * A `gr_text`, `fp_text` or footprint `property` that shows on a copper layer. `at` is in board coordinates for
+ * `gr_text`; in a footprint, its position is footprint-local and its angle board-absolute, as for pads.
+ */
+export interface KicadText {
+  readonly kind: 'text';
+  /** The text as written: lines are separated by `\n`. */
+  readonly text: string;
+  readonly at: KicadAt;
+  /** From `(font (size <height> <width>))`. */
+  readonly height: Dec;
+  readonly width: Dec;
+  /** The stroke width of `(font (thickness …))`. */
+  readonly thickness?: Dec;
+  /** The words of `(justify …)`, such as `left` and `mirror`. */
+  readonly justify: readonly string[];
+  /** Written `(layer "F.Cu" knockout)`: the copper is a box around the text, with the characters cut out. */
+  readonly knockout?: boolean;
+}
+
+/** A graphic or a text on a copper layer: copper that belongs to no pad or track. */
+export type KicadCopperGraphic = (KicadGraphic | KicadText) & {
+  readonly layer: string;
+  /** The net of a graphic that names one. */
+  readonly net?: string;
+};
+
 export type KicadPadType = 'thru_hole' | 'smd' | 'connect' | 'np_thru_hole';
 export type KicadPadShape = 'circle' | 'rect' | 'oval' | 'trapezoid' | 'roundrect' | 'custom';
 export type KicadChamferCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
 
-/** `(drill 0.8)`, `(drill oval 1 2)`, optionally with `(offset x y)`. */
+/**
+ * `(drill 0.8)`, `(drill oval 1 2)`, optionally with `(offset x y)`, or `(drill (offset x y))` alone, whose `width`
+ * is 0. The offset moves the pad's copper away from its position, which is that of the hole.
+ */
 export interface KicadDrill {
   readonly oval: boolean;
   readonly width: Dec;
@@ -62,6 +92,8 @@ export interface KicadPad {
   readonly drill?: KicadDrill;
   /** The net name; absent when the pad has none. */
   readonly net?: string;
+  /** The pad's own `(clearance …)`, which KiCad uses where it is larger than the net's. */
+  readonly clearance?: Dec;
   readonly roundrectRatio?: Dec;
   readonly chamferRatio?: Dec;
   /** The corners of `(chamfer …)`, as written. */
@@ -104,6 +136,8 @@ export interface KicadFootprint {
   readonly pads: readonly KicadPad[];
   /** Edge.Cuts graphics in footprint-local coordinates. */
   readonly edgeCuts: readonly KicadGraphic[];
+  /** Graphics and texts on copper layers, in footprint-local coordinates. */
+  readonly copperGraphics: readonly KicadCopperGraphic[];
   readonly zones: readonly KicadZone[];
 }
 
@@ -157,6 +191,8 @@ export interface KicadPcb {
   readonly copperLayers: readonly KicadCopperLayer[];
   readonly footprints: readonly KicadFootprint[];
   readonly edgeCuts: readonly KicadGraphic[];
+  /** Graphics and texts on copper layers. */
+  readonly copperGraphics: readonly KicadCopperGraphic[];
   readonly segments: readonly KicadSegment[];
   readonly arcs: readonly KicadArc[];
   readonly vias: readonly KicadVia[];

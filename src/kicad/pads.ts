@@ -1,7 +1,7 @@
 import type { FinePoint } from '../geom/transform.js';
 import { decimalToFine } from '../geom/units.js';
-import type { Dec, KicadPad } from './document.js';
-import { CHORD_TOLERANCE, UNITS_PER_MM, flattenArc, ptsPoints } from './outline.js';
+import type { Dec, KicadGraphic, KicadPad, KicadXY } from './document.js';
+import { CHORD_TOLERANCE, UNITS_PER_MM, arcThrough, bezierPoints, circlePoints, flattenArc, ptsPoints } from './outline.js';
 
 // Pad geometry is in the pad's own frame: units, x right and y down as in the file, not rotated and not snapped.
 
@@ -33,7 +33,8 @@ const ORIGIN: FinePoint = { x: 0, y: 0 };
 
 /**
  * The copper of a pad, or its hole if it is an unplated pad whose copper lies within the hole (B18): it has no copper
- * layer, or it is a circle or an oval no larger than its drill either way. Plated drills are not exported.
+ * layer, or it is a circle or an oval no larger than its drill either way. Plated drills are not exported. The copper
+ * is moved by the drill's offset, which KiCad writes as that of the pad's shape from the pad's position.
  */
 export function exportPad(pad: KicadPad): PadExport {
   const drillOffset = pad.drill?.offset;
@@ -51,7 +52,22 @@ export function exportPad(pad: KicadPad): PadExport {
     }
   }
   if (pad.copper.length === 0) return { kind: 'none' };
-  return padCopper(pad);
+  const copper = padCopper(pad);
+  if (copper.kind !== 'copper' || centered) return copper;
+  const by = { x: fine(drillOffset.x), y: fine(drillOffset.y) };
+  return { ...copper, shapes: copper.shapes.map((shape) => moved(shape, by)) };
+}
+
+function moved(shape: PadCopper, by: FinePoint): PadCopper {
+  const move = ({ x, y }: FinePoint): FinePoint => ({ x: x + by.x, y: y + by.y });
+  switch (shape.kind) {
+    case 'circle':
+      return { ...shape, center: move(shape.center) };
+    case 'capsule':
+      return { ...shape, a: move(shape.a), b: move(shape.b) };
+    case 'polygon':
+      return { ...shape, points: shape.points.map(move) };
+  }
 }
 
 /** Circles that cover the stadium of a slot and reach at most `SLOT_EXCESS` beyond it; one circle for a round hole. */
@@ -144,25 +160,66 @@ function roundRect(pad: KicadPad, width: number, height: number): PadExport {
   return { kind: 'copper', shapes: [{ kind: 'polygon', points: withoutRepeats(points) }], curved };
 }
 
-/** The anchor of a custom pad, and each of its `gr_poly` primitives: filled, outlined by its stroke, or both. */
+/**
+ * The anchor of a custom pad and the copper of each of its primitives: a polygon, rectangle or circle filled, outlined
+ * by its stroke, or both; a line, arc or Bézier curve by its stroke.
+ */
 function custom(pad: KicadPad, width: number, height: number): PadExport {
   const anchor: PadCopper = pad.anchor === 'rect' ? rectangle(width, height) : { kind: 'circle', center: ORIGIN, diameter: width };
   const shapes: PadCopper[] = [anchor];
   let curved = anchor.kind === 'circle';
   for (const primitive of pad.primitives) {
-    if (primitive.kind !== 'poly') return { kind: 'unsupported', reason: `a custom pad with a "gr_${primitive.kind}" primitive` };
-    const points = withoutRepeats(ptsPoints(primitive.points, ({ x, y }) => ({ x: fine(x), y: fine(y) }), CHORD_TOLERANCE));
-    if (points.length < 3) return { kind: 'unsupported', reason: 'a custom pad with a polygon of fewer than three points' };
-    curved ||= primitive.points.some(({ kind }) => kind === 'arc');
-    const stroke = fine(primitive.width ?? '0');
-    const filled = primitive.fill !== 'no' && primitive.fill !== 'none';
-    if (filled) shapes.push({ kind: 'polygon', points });
-    if (stroke > 0) {
-      curved = true;
-      points.forEach((a, index) => shapes.push({ kind: 'capsule', a, b: points[(index + 1) % points.length] ?? a, width: stroke }));
-    }
+    const copper = primitiveCopper(primitive);
+    if (typeof copper === 'string') return { kind: 'unsupported', reason: `a custom pad with ${copper}` };
+    shapes.push(...copper.shapes);
+    curved ||= copper.curved;
   }
   return { kind: 'copper', shapes, curved };
+}
+
+const local = ({ x, y }: KicadXY): FinePoint => ({ x: fine(x), y: fine(y) });
+
+/** The copper of one primitive of a custom pad, in the pad's frame, or what makes it unsupported. */
+function primitiveCopper(primitive: KicadGraphic): { shapes: PadCopper[]; curved: boolean } | string {
+  const stroke = fine(primitive.width ?? '0');
+  // A rectangle or circle written without `(fill …)` is filled if it has no stroke, as older versions mean it.
+  const filled = primitive.fill === undefined ? primitive.kind === 'poly' || stroke === 0 : primitive.fill !== 'no' && primitive.fill !== 'none';
+  /** The capsules of the stroke along the points, back to the first if `closed`. */
+  const strokeOf = (points: readonly FinePoint[], closed: boolean): PadCopper[] => {
+    if (stroke <= 0) return [];
+    const ends = closed ? points : points.slice(0, -1);
+    return ends.map((a, index) => ({ kind: 'capsule', a, b: points[(index + 1) % points.length] ?? a, width: stroke }));
+  };
+  switch (primitive.kind) {
+    case 'line':
+      return { shapes: strokeOf([local(primitive.start), local(primitive.end)], false), curved: stroke > 0 };
+    case 'arc':
+      return { shapes: strokeOf(arcThrough(local(primitive.start), local(primitive.mid), local(primitive.end), CHORD_TOLERANCE), false), curved: true };
+    case 'curve': {
+      const [p0, p1, p2, p3, ...more] = primitive.points.map(local);
+      if (p0 === undefined || p1 === undefined || p2 === undefined || p3 === undefined || more.length > 0) return 'a Bézier curve of other than 4 points';
+      return { shapes: strokeOf(bezierPoints([p0, p1, p2, p3], CHORD_TOLERANCE), false), curved: true };
+    }
+    case 'circle': {
+      const center = local(primitive.center);
+      const end = local(primitive.end);
+      const radius = Math.sqrt((end.x - center.x) ** 2 + (end.y - center.y) ** 2);
+      // A stroke at least as wide as the circle covers its inside too.
+      if (filled || stroke >= 2 * radius) return { shapes: [{ kind: 'circle', center, diameter: 2 * radius + stroke }], curved: true };
+      return { shapes: strokeOf(circlePoints(center, end, CHORD_TOLERANCE), true), curved: true };
+    }
+    case 'rect': {
+      const { start, end } = primitive;
+      const points = [start, { x: end.x, y: start.y }, end, { x: start.x, y: end.y }].map(local);
+      return { shapes: [...(filled ? [{ kind: 'polygon', points } as const] : []), ...strokeOf(points, true)], curved: stroke > 0 };
+    }
+    case 'poly': {
+      const points = withoutRepeats(ptsPoints(primitive.points, local, CHORD_TOLERANCE));
+      if (points.length < 3) return 'a polygon of fewer than three points';
+      const curved = stroke > 0 || primitive.points.some(({ kind }) => kind === 'arc');
+      return { shapes: [...(filled ? [{ kind: 'polygon', points } as const] : []), ...strokeOf(points, true)], curved };
+    }
+  }
 }
 
 /** The points without consecutive repeats, the last against the first too. */

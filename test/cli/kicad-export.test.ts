@@ -41,6 +41,8 @@ describe('bench kicad-export', () => {
       ['holed', 'ergogen-corpus'],
       ['filled', 'ergogen-corpus'],
       ['no-net', 'ergogen-corpus'],
+      ['project', 'corpus-harvest'],
+      ['unexplained', 'corpus-harvest'],
     ].map(([board_id, priority]) => ({ board_id, priority }));
     compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: entries }));
     const reference = kicadPcbToDsn(pcb());
@@ -56,6 +58,21 @@ describe('bench kicad-export', () => {
     board('holed', { 'unrouted.kicad_pcb': pcb('0', zone('39', hole)), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39'))) });
     board('filled', { 'unrouted.kicad_pcb': pcb('0', zone('39')), 'unrouted.dsn': kicadPcbToDsn(pcb('0', zone('39', hole))) });
     board('no-net', { 'unrouted.kicad_pcb': pcb('0', '(zone (layer "B.Cu") (polygon (pts (xy 1 1) (xy 39 1) (xy 39 39))))'), 'unrouted.dsn': reference });
+    // KiCad 10 writes the net class and the hole clearance of the project file: tracks of 0.25 mm, vias with a 0.4 mm
+    // drill, and unplated holes larger by 2 × 0.3 mm. The board has no via, whose padstack would be renamed.
+    const vialess = pcb().replace(/ *\(via .*\n/, '');
+    const fromProject = kicadPcbToDsn(vialess)
+      .replace('(space_in_quoted_tokens on)', '(space_in_quoted_tokens on)\n    (host_cad "KiCad\'s Pcbnew")\n    (host_version "10.0.9")')
+      .replaceAll('(width 200)', '(width 250)')
+      .replaceAll('600:300', '600:400')
+      .replaceAll(/\(circle ([FB])\.Cu 2000 /g, '(circle $1.Cu 2600 ');
+    const project = (width: number): string =>
+      JSON.stringify({
+        board: { design_settings: { rules: { min_hole_clearance: 0.3 } } },
+        net_settings: { classes: [{ name: 'Default', track_width: width, clearance: 0.2, via_diameter: 0.6, via_drill: 0.4 }] },
+      });
+    board('project', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': project(0.25), 'unrouted.dsn': fromProject });
+    board('unexplained', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': project(0.3), 'unrouted.dsn': fromProject });
   });
   afterAll(() => compiled.remove());
 
@@ -91,6 +108,21 @@ describe('bench kicad-export', () => {
     expect(stdout).toContain(`FAILED filled (committed): ${planes}`);
     expect(stdout).toContain('FAILED no-net (committed): kicad-zone-unsupported: the zone on B.Cu of the board has no net and cannot be exported\n');
     expect(stdout).toContain('passed: 0 of 5 boards\nbench kicad-export: gate MISSED\n');
+    expect(status).toBe(1);
+  });
+
+  it("explains the rules and holes of the reference by the project file, but not rules that differ from the project's", () => {
+    const { status, stdout } = bench('--ergogen-set', 'harvest');
+    expect(stdout).toContain(
+      [
+        'PASSED project (committed)',
+        '  rules: the reference has the net classes of unrouted.kicad_pro, which the .kicad_pcb does not hold',
+        '  unrouted: 1, the reference 1',
+        '',
+      ].join('\n'),
+    );
+    expect(stdout).toMatch(/^FAILED unexplained \(committed\): rules: \{"defaults":\{"width":2000,/m);
+    expect(stdout).toContain('passed: 1 of 2 boards\n');
     expect(status).toBe(1);
   });
 

@@ -4,6 +4,7 @@ import type {
   KicadArc,
   KicadAt,
   KicadChamferCorner,
+  KicadCopperGraphic,
   KicadCopperLayer,
   KicadDrill,
   KicadFootprint,
@@ -16,6 +17,7 @@ import type {
   KicadPcb,
   KicadPt,
   KicadSegment,
+  KicadText,
   KicadVia,
   KicadXY,
   KicadZone,
@@ -36,6 +38,8 @@ const CHAMFER_CORNERS: readonly KicadChamferCorner[] = ['top_left', 'top_right',
 const GRAPHIC_KINDS: readonly KicadGraphicShape['kind'][] = ['line', 'arc', 'rect', 'circle', 'poly', 'curve'];
 const KEEPOUT_RULES: readonly (keyof KicadKeepout)[] = ['tracks', 'vias', 'pads', 'copperpour', 'footprints'];
 const EDGE_CUTS = 'Edge.Cuts';
+/** The lists with a copper `(layer …)` that are read as something other than a copper graphic. */
+const NOT_GRAPHICS = new Set(['footprint', 'pad', 'segment', 'arc', 'via', 'zone']);
 
 const includes = <T extends string>(values: readonly T[], value: string): value is T => (values as readonly string[]).includes(value);
 
@@ -78,6 +82,7 @@ export function parseKicadPcb(text: string): { pcb?: KicadPcb; diagnostics: Diag
   reader.netTable(root);
   const footprints = listsOf(root, 'footprint').map((list) => reader.footprint(list, copperLayers));
   const edgeCuts = reader.edgeCuts(root, 'gr_');
+  const copperGraphics = reader.copperGraphics(root, 'gr_');
   const segments = listsOf(root, 'segment').map((list) => reader.segment(list));
   const arcs = listsOf(root, 'arc').map((list) => reader.arc(list));
   const vias = listsOf(root, 'via').map((list) => reader.via(list));
@@ -92,6 +97,7 @@ export function parseKicadPcb(text: string): { pcb?: KicadPcb; diagnostics: Diag
     copperLayers,
     footprints,
     edgeCuts,
+    copperGraphics,
     segments,
     arcs,
     vias,
@@ -99,6 +105,15 @@ export function parseKicadPcb(text: string): { pcb?: KicadPcb; diagnostics: Diag
     rootEnd: root.end - 1,
   };
   return { pcb, diagnostics: reader.diagnostics };
+}
+
+/** Whether a text is hidden: by `hide` or `(hide yes)` in it or in its `(effects …)`, as versions write it. */
+function isHidden(list: KList): boolean {
+  const effects = listOf(list, 'effects');
+  return [list, ...(effects === undefined ? [] : [effects])].some((holder) => {
+    const hide = listOf(holder, 'hide');
+    return atomsOf(holder).some(({ text, quoted }) => !quoted && text === 'hide') || (hide !== undefined && atomsOf(hide)[0]?.text !== 'no');
+  });
 }
 
 function error(code: string, message: string, pos?: SourcePos): Diagnostic {
@@ -250,6 +265,7 @@ class Reader {
       side,
       pads: listsOf(list, 'pad').map((pad) => this.pad(pad, copperLayers)),
       edgeCuts: this.edgeCuts(list, 'fp_'),
+      copperGraphics: this.copperGraphics(list, 'fp_'),
       zones: listsOf(list, 'zone').map((zone) => this.zone(zone)),
     };
   }
@@ -264,6 +280,7 @@ class Reader {
     const layers = layersList === undefined ? [] : atomsOf(layersList).map(({ text }) => text);
     const drill = listOf(list, 'drill');
     const net = this.net(list);
+    const clearance = this.optionalDec(list, 'clearance');
     const roundrectRatio = this.optionalDec(list, 'roundrect_rratio');
     const chamferRatio = this.optionalDec(list, 'chamfer_ratio');
     const chamfer = listOf(list, 'chamfer');
@@ -281,6 +298,7 @@ class Reader {
       copper: this.copper(layers, copperLayers, layersList ?? list),
       ...(drill === undefined ? {} : { drill: this.drill(drill) }),
       ...(net === undefined ? {} : { net }),
+      ...(clearance === undefined ? {} : { clearance }),
       ...(roundrectRatio === undefined ? {} : { roundrectRatio }),
       ...(chamferRatio === undefined ? {} : { chamferRatio }),
       ...(chamfer === undefined ? {} : { chamfer: this.chamfer(chamfer) }),
@@ -310,9 +328,10 @@ class Reader {
     const atoms = atomsOf(list);
     const oval = atoms[0]?.text === 'oval';
     const sizes = oval ? atoms.slice(1) : atoms;
-    if (sizes[0] === undefined) this.error('kicad-missing-value', '"(drill" has no size', list.pos);
-    if (sizes.length > 2) this.error('kicad-unexpected-value', `unexpected "${sizes[2]?.text ?? ''}" in "(drill"`, list.pos);
     const offset = listOf(list, 'offset');
+    // `(drill (offset x y))` only moves the copper of a pad without a hole.
+    if (sizes[0] === undefined && (oval || offset === undefined)) this.error('kicad-missing-value', '"(drill" has no size', list.pos);
+    if (sizes.length > 2) this.error('kicad-unexpected-value', `unexpected "${sizes[2]?.text ?? ''}" in "(drill"`, list.pos);
     return {
       oval,
       width: sizes[0] === undefined ? '0' : this.dec(sizes[0], 'drill size'),
@@ -349,6 +368,55 @@ class Reader {
       if (layer === undefined || atomsOf(layer)[0]?.text !== EDGE_CUTS) return [];
       return [this.graphic(item, kind)];
     });
+  }
+
+  /**
+   * The graphics and texts of `list` on copper layers: `gr_*` on the board; `fp_*` and properties in a footprint.
+   * Hidden texts are left out. Any other list on a copper layer is warned of, because it is not exported.
+   */
+  copperGraphics(list: KList, prefix: 'gr_' | 'fp_'): KicadCopperGraphic[] {
+    return list.items.flatMap((item): KicadCopperGraphic[] => {
+      if (item.kind === 'atom' || NOT_GRAPHICS.has(item.head)) return [];
+      const layerList = listOf(item, 'layer');
+      const layer = layerList === undefined ? undefined : atomsOf(layerList)[0]?.text;
+      if (layer === undefined || copperRank(layer) === null) return [];
+      const kind = item.head.startsWith(prefix) ? item.head.slice(prefix.length) : '';
+      if (includes(GRAPHIC_KINDS, kind)) {
+        const net = this.net(item);
+        return [{ ...this.graphic(item, kind), layer, ...(net === undefined ? {} : { net }) }];
+      }
+      const isText = kind === 'text' || (prefix === 'fp_' && item.head === 'property');
+      if (isText) {
+        if (isHidden(item)) return [];
+        const knockout = atomsOf(layerList ?? item).some(({ text, quoted }) => !quoted && text === 'knockout');
+        return [{ ...this.copperText(item, item.head === 'gr_text' ? 0 : 1), layer, ...(knockout ? { knockout } : {}) }];
+      }
+      this.diagnostics.push({
+        severity: 'warning',
+        code: 'kicad-copper-item-unsupported',
+        message: `"(${item.head}" on ${layer} is not exported, so tracks are not kept away from it`,
+        pos: item.pos,
+      });
+      return [];
+    });
+  }
+
+  /** A text whose string is the atom at `index`. */
+  copperText(list: KList, index: number): KicadText {
+    const effects = this.required(list, 'effects');
+    const font = effects === undefined ? undefined : this.required(effects, 'font');
+    const size = font === undefined ? undefined : this.required(font, 'size');
+    const thickness = font === undefined ? undefined : this.optionalDec(font, 'thickness');
+    const justify = effects === undefined ? undefined : listOf(effects, 'justify');
+    return {
+      kind: 'text',
+      text: this.text(list, index, 'text'),
+      at: this.at(this.required(list, 'at')),
+      height: size === undefined ? '0' : this.dec(this.atom(size, 0, 'height'), 'height'),
+      width: size === undefined ? '0' : this.dec(this.atom(size, 1, 'width'), 'width'),
+      ...(thickness === undefined ? {} : { thickness }),
+      justify: justify === undefined ? [] : atomsOf(justify).map(({ text }) => text),
+    };
   }
 
   graphic(list: KList, kind: KicadGraphicShape['kind']): KicadGraphic {
