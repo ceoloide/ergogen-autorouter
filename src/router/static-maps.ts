@@ -1,6 +1,7 @@
+import { surfaceDistance } from '../geom/creepage.js';
 import { pointSkeletonDistance } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
-import { type Ring, type Shape, type Skeleton, capsule, circle } from '../geom/shapes.js';
+import { type Ring, type Shape, type Skeleton, bbox, capsule, circle } from '../geom/shapes.js';
 import { EPS, GUARD } from '../geom/units.js';
 import type { Board, LayerId, NetId } from '../model/board.js';
 import type { ClearanceItem, Rules } from '../model/rules.js';
@@ -30,8 +31,10 @@ interface Item {
   readonly owner: number;
   /** `via` for the part of an input via on one of its layers. */
   readonly kind: 'pad' | 'via' | 'via-keepout' | 'other';
-  /** The clearance that the wire or via of a net must keep. */
+  /** The clearance that the wire or via of a net must keep through the air. */
   readonly required: (probe: Probe) => number;
+  /** The creepage distance that the wire or via of a net must keep over the surface, on the layer of the item; 0 without a rule. */
+  readonly creepage: (probe: Probe) => number;
 }
 
 interface Probe {
@@ -41,14 +44,21 @@ interface Probe {
 
 const ownerOf = (net: NetId | null): number => (net === null ? BLOCKED : net + 1);
 
+/** The clearance that a wire or via must keep from the item, as a straight distance: through the air and over the surface. */
+export const keepOf = ({ required, creepage }: Item, probe: Probe): number => Math.max(required(probe), creepage(probe));
+
+const NO_CREEPAGE = (): number => 0;
+
 /** Planes are not among the items, because a plane does not obstruct other nets. */
 export function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas }: Board, rules: Rules): Item[] {
-  const copper = (rule: ClearanceItem, layer: LayerId | null, shape: Shape): Item => ({
+  const hasCreepage = rules.creepageRules.length > 0;
+  const copper = (rule: ClearanceItem, layer: LayerId, shape: Shape): Item => ({
     shape,
     layer,
     owner: ownerOf(rule.net),
     kind: rule.kind === 'pad' || rule.kind === 'via' ? rule.kind : 'other',
     required: (probe) => rules.required(probe, rule),
+    creepage: hasCreepage ? (probe) => rules.creepageRequired(probe, rule, layer) : NO_CREEPAGE,
   });
   const opening = (shape: Shape, exemptNet: NetId | null, required: (net: NetId) => number): Item => ({
     shape,
@@ -56,6 +66,7 @@ export function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas
     owner: ownerOf(exemptNet),
     kind: 'other',
     required: ({ net }) => required(net),
+    creepage: NO_CREEPAGE,
   });
   return [
     ...pads.flatMap(({ net, smd, copper: pieces }) => pieces.map(({ layer, shape }) => copper({ kind: 'pad', net, smd }, layer, shape))),
@@ -71,16 +82,21 @@ export function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas
     ...holes.map(({ shape, exemptNet }) => opening(shape, exemptNet, rules.holeClearance)),
     ...ruleAreas
       .filter(({ enforced }) => enforced)
-      .map(({ shape, layer, blocks }): Item => ({ shape, layer, owner: BLOCKED, kind: blocks === 'vias' ? 'via-keepout' : 'other', required: () => 0 })),
+      .map(({ shape, layer, blocks }): Item => ({ shape, layer, owner: BLOCKED, kind: blocks === 'vias' ? 'via-keepout' : 'other', required: () => 0, creepage: NO_CREEPAGE })),
   ];
 }
 
 /** The owners of one map, by column. */
 type Owners = Int16Array | Int32Array;
 
-/** Evaluates the legality rule of ARCHITECTURE section 3.4 for every profile at every node. */
+/**
+ * Evaluates the legality rule of ARCHITECTURE section 3.4 for every profile at every node. A creepage distance counts
+ * as a clearance, as a straight distance, which is never longer than the path over the surface. Near a slot, a node
+ * that the creepage distance alone keeps away from fixed copper is legal if the path around the slot is long enough.
+ */
 export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, lattice: Lattice): StaticMaps {
   const items = itemsOf(board, rules);
+  const slots = slotsOf(board, rules);
   // The largest owner is the number of nets.
   const OwnerArray = board.nets.length < 2 ** 15 ? Int16Array : Int32Array;
   const emptyMap = (): Owners => new OwnerArray(lattice.nx * lattice.ny);
@@ -90,9 +106,23 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
     if (net === undefined) throw new RangeError(`no net has profile ${profile}`);
     return net.id;
   };
-  /** A node is legal at this distance from the skeleton of the item. */
-  const keepAway = ({ shape, required }: Item, probe: Probe, radius: number): number =>
-    rho(radius + shape.radius + required(probe) + GUARD, lattice.pitch) - EPS;
+  /**
+   * Reserves the nodes where the probe, with this radius, is too close to the item. Those that only the creepage
+   * distance keeps away near a slot are left out if the path over the surface around the slot is longer than it by the
+   * guard band and `slack`. A probe whose copper reaches `slack` beyond its node cannot then come too close either.
+   */
+  const claimItem = (owners: Owners, item: Item, probe: Probe, radius: number, slack: number): void => {
+    const { shape, owner } = item;
+    const reach = (clearance: number): number => rho(radius + shape.radius + clearance + GUARD, lattice.pitch) - EPS;
+    const [required, creepage] = [item.required(probe), item.creepage(probe)];
+    if (creepage <= required) return claim(owners, lattice, shape.skeleton, reach(required), owner);
+    if (slots === null || !slots.near(shape, reach(creepage))) return claim(owners, lattice, shape.skeleton, reach(creepage), owner);
+    claim(owners, lattice, shape.skeleton, reach(required), owner);
+    const distance = creepage + GUARD + slack;
+    claim(owners, lattice, shape.skeleton, reach(creepage), owner, (at) => slots.surfaceDistance(circle(at, radius), shape, distance) < distance);
+  };
+  // The copper of a wire between two nodes is within a step of the nearer one, and a step is at most a diagonal.
+  const wireSlack = lattice.pitch * Math.SQRT2;
 
   const wire = profiles.wire.map(({ id, width }) => {
     const probe: Probe = { kind: 'wire', net: netWith((net) => profiles.wireOf(net) === id, id) };
@@ -100,7 +130,7 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
       const owners = emptyMap();
       for (const item of items) {
         if (item.kind === 'via-keepout' || (item.layer !== null && item.layer !== slotLayer)) continue;
-        claim(owners, lattice, item.shape.skeleton, keepAway(item, probe, width / 2), item.owner);
+        claimItem(owners, item, probe, width / 2, wireSlack);
       }
       return owners;
     });
@@ -110,10 +140,11 @@ export function buildStaticMaps(board: Board, rules: Rules, profiles: Profiles, 
     const owners = emptyMap();
     for (const item of items) {
       // Only what is on a layer of the via is in its way, and an input via anywhere at all if vias may not stack.
-      const isInWay = item.layer === null || layers.includes(item.layer) || (item.kind === 'via' && !rules.allowStackedVias);
-      if (!isInWay) continue;
+      // Creepage is over the surface of a layer that both have copper on.
+      const sharesLayer = item.layer === null || layers.includes(item.layer);
+      if (!sharesLayer && !(item.kind === 'via' && !rules.allowStackedVias)) continue;
       const { skeleton, radius } = item.shape;
-      claim(owners, lattice, skeleton, keepAway(item, probe, diameter / 2), item.owner);
+      claimItem(owners, sharesLayer ? item : { ...item, creepage: NO_CREEPAGE }, probe, diameter / 2, 0);
       // No via on a pad, not even on one of its own net.
       if (item.kind === 'pad') claim(owners, lattice, skeleton, diameter / 2 + radius + EPS, BLOCKED);
     }
@@ -145,11 +176,38 @@ export function viaLegal(maps: StaticMaps, net: NetId, viaProfile: number, colum
 
 const mayPass = (net: NetId, owner: number): boolean => owner === FREE || owner === net + 1;
 
+/** The milled slots of a board with creepage rules, which the path over the surface between two pieces of copper goes around. */
+interface Slots {
+  /** Whether a slot is within `distance` of the shape. */
+  near(shape: Shape, distance: number): boolean;
+  /** The creepage distance between the shapes, around the slots and the outline: exact below `maxDistance`. */
+  surfaceDistance(a: Shape, b: Shape, maxDistance: number): number;
+}
+
 /**
- * Reserves the nodes nearer than `reach` to the skeleton for `owner`. A node that is reserved for another owner
- * already becomes blocked, so the order of the claims does not matter. `reach` must be positive.
+ * Null without a creepage rule or a slot. Slots and outline are those that the verifier goes around: a cutout that is the
+ * slot of a pad is copper, and an outline that is not enforced is no barrier.
  */
-function claim(owners: Owners, lattice: Lattice, skeleton: Skeleton, reach: number, owner: number): void {
+function slotsOf({ outline, cutouts }: Board, rules: Rules): Slots | null {
+  const slots = cutouts.filter(({ exemptNet }) => exemptNet === null).map(({ shape }) => shape);
+  if (rules.creepageRules.length === 0 || slots.length === 0) return null;
+  const barriers = [...(outline?.enforced ? [outline.shape] : []), ...slots].flatMap(({ skeleton }) => (skeleton.kind === 'region' ? skeleton.rings : []));
+  const boxes = slots.map(bbox);
+  return {
+    near: (shape, distance) => {
+      const { minX, minY, maxX, maxY } = bbox(shape);
+      return boxes.some((box) => box.minX <= maxX + distance && minX - distance <= box.maxX && box.minY <= maxY + distance && minY - distance <= box.maxY);
+    },
+    surfaceDistance: (a, b, maxDistance) => surfaceDistance(a, b, barriers, maxDistance),
+  };
+}
+
+/**
+ * Reserves the nodes nearer than `reach` to the skeleton for `owner`, or those of them that `isClaimed` accepts. A node
+ * that is reserved for another owner already becomes blocked, so the order of the claims does not matter. `reach` must
+ * be positive.
+ */
+function claim(owners: Owners, lattice: Lattice, skeleton: Skeleton, reach: number, owner: number, isClaimed?: (at: Point) => boolean): void {
   const { pitch, ix0, iy0, nx } = lattice;
 
   /** Claims the nodes of row `iy` from x = `from` to x = `to`, or those of them nearer than `reach` to `near`. */
@@ -159,7 +217,9 @@ function claim(owners: Owners, lattice: Lattice, skeleton: Skeleton, reach: numb
       const column = (iy - iy0) * nx + (ix - ix0);
       const current = owners[column];
       if (current === BLOCKED || current === owner) continue;
-      if (near !== undefined && pointSkeletonDistance({ x: ix * pitch, y: iy * pitch }, near) >= reach) continue;
+      const at = { x: ix * pitch, y: iy * pitch };
+      if (near !== undefined && pointSkeletonDistance(at, near) >= reach) continue;
+      if (isClaimed !== undefined && !isClaimed(at)) continue;
       owners[column] = current === FREE ? owner : BLOCKED;
     }
   };

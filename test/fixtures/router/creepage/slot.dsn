@@ -1,0 +1,33 @@
+(pcb slot.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer B (type signal))
+    (boundary (path pcb 0  0 0  40000 0  40000 -30000  0 -30000  0 0))
+    (keepout "" (polygon signal 0  19750 -3000  20250 -3000  20250 -27000  19750 -27000))
+    (via V)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Through hv1 19000 -10000)
+      (pin Through hv2 19000 -20000)
+      (pin Through lv1 21500 -10000)
+      (pin Through lv2 21500 -20000)
+    )
+    (padstack Through (shape (circle F 1000)) (shape (circle B 1000)) (attach off))
+    (padstack V (shape (circle F 600)) (shape (circle B 600)) (attach off))
+  )
+  (network
+    (net HV (pins J1-hv1 J1-hv2))
+    (net LV (pins J1-lv1 J1-lv2))
+    (class Default HV LV (circuit (use_via V)) (rule (width 200) (clearance 200)))
+  )
+  (wiring
+    (wire (path F 250  21500 -10000  21500 -20000) (net LV) (type protect))
+  )
+)

@@ -7,7 +7,7 @@ import type { Rules } from '../model/rules.js';
 import { type Lattice, type Span, collectSpans, columnOf, firstNode, lastNode } from './lattice.js';
 import { padInPlane, planeContains } from './planes.js';
 import type { Profiles } from './profiles.js';
-import { type StaticMaps, forEachRunInside, itemsOf, wireLegal } from './static-maps.js';
+import { type StaticMaps, forEachRunInside, itemsOf, keepOf, wireLegal } from './static-maps.js';
 
 /** A node inside fixed copper of its net where a wire of the net may end. */
 export interface OnNetNode {
@@ -108,10 +108,10 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
    */
   const necksAround = (net: NetId, layerSlot: number, center: Point, reach: number): ((a: Point, b: Point) => number) => {
     const [classWidth, minWidth] = [rules.wireWidth(net), minWidthOf(net)];
-    // What a wire within reach could come too close to.
+    // What a wire within reach could come too close to. A creepage distance counts as a clearance here, without slots.
     const foreign = (obstacles[layerSlot] ?? [])
       .filter(({ owner }) => owner !== net + 1)
-      .map(({ shape, required }) => ({ shape, keepAway: required({ kind: 'wire', net }) + GUARD }))
+      .map((item) => ({ shape: item.shape, keepAway: keepOf(item, { kind: 'wire', net }) + GUARD }))
       .filter(({ shape, keepAway }) => pointSkeletonDistance(center, shape.skeleton) - shape.radius < reach + 1 + classWidth / 2 + keepAway);
     return (a, b) => {
       const line = capsule(a, b, 0);

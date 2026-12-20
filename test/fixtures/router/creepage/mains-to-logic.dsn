@@ -1,0 +1,33 @@
+(pcb mains-to-logic.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer B (type signal))
+    (boundary (path pcb 0  0 0  40000 0  40000 -30000  0 -30000  0 0))
+    (via V)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Through hv1 5000 -15000)
+      (pin Through hv2 35000 -15000)
+      (pin Through l1 20000 -16500)
+      (pin Through l2 20000 -26000)
+      (pin Through s1 10000 -11000)
+      (pin Through s2 30000 -11000)
+    )
+    (padstack Through (shape (circle F 1000)) (shape (circle B 1000)) (attach off))
+    (padstack V (shape (circle F 600)) (shape (circle B 600)) (attach off))
+  )
+  (network
+    (net MAINS (pins J1-hv1 J1-hv2))
+    (net LOGIC (pins J1-l1 J1-l2))
+    (net SENSE (pins J1-s1 J1-s2))
+    (class Default MAINS LOGIC SENSE (circuit (use_via V)) (rule (width 200) (clearance 200)))
+  )
+  (wiring)
+)
