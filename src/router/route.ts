@@ -528,13 +528,20 @@ export function createRouteSession(
         if (!canGoOn()) break;
         const nets = new Set(cluster.nets);
         if (missingOn(nets).length === 0) continue;
-        const inside = new Set(netsInside(derived, cluster, kept.flat()));
+        const all = kept.flat();
+        /** The nets, and the other net of each coupled pair that the copper of one of them is of. */
+        const withLegs = (of: ReadonlySet<NetId>): ReadonlySet<NetId> =>
+          new Set([...withPartners(all, new Set(all.filter(({ net }) => of.has(net))), ({ coupled }) => coupled)].map(({ net }) => net));
+        // A coupled pair is lifted whole or not at all: a net stays if the other net of its pair is not inside.
+        const found = new Set(netsInside(derived, cluster, all));
+        const held = withLegs(new Set(all.map(({ net }) => net).filter((net) => !found.has(net))));
+        const inside = new Set([...found].filter((net) => !held.has(net)));
         if (inside.size === 0) continue;
         const before = { batches: [...kept], frozen, unrouted: countUnrouted() };
         const without = (ripped: ReadonlySet<NetId>): Batch[] => before.batches.map((batch) => batch.filter(({ net }) => !ripped.has(net)));
         keep(without(inside));
         const probe = await reroute(cluster.box, nets);
-        const crossed = new Set(netsNear(board, before.batches.flat().filter(({ net }) => inside.has(net)), probe ?? [], profiles.finest));
+        const crossed = withLegs(new Set(netsNear(board, all.filter(({ net }) => inside.has(net)), probe ?? [], profiles.finest)));
         if (crossed.size > 0) {
           keep(without(crossed));
           commit(await reroute(cluster.box, new Set([...nets, ...crossed])));

@@ -1,0 +1,31 @@
+(pcb lift.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (boundary (path pcb 0  0 0  300000 0  300000 75000  0 75000  0 0))
+    (keepout "" (rect signal 144000 40000 156000 41000))
+    (keepout "" (rect signal 144000 29000 156000 30000))
+    (keepout "" (rect signal 155000 30000 156000 40000))
+    (keepout "" (rect signal 144000 30000 145000 34575))
+    (keepout "" (rect signal 144000 35425 145000 40000))
+    (via V)
+    (rule (width 250) (clearance 250))
+  )
+  (placement
+    (component Pad (place P1 148000 35000 front 0) (place P2 140000 35000 front 0) (place R1 146500 39400 front 0) (place R2 146500 30600 front 0))
+    (component Pad (place DP1 140700 35700 front 0) (place DP2 143300 35700 front 0) (place DN1 140700 36700 front 0) (place DN2 143300 36700 front 0))
+  )
+  (library
+    (image Pad (pin Round 1 0 0))
+    (padstack Round (shape (circle F 600)) (attach off))
+    (padstack V (shape (circle F 600)) (attach off))
+  )
+  (network
+    (net P (pins P1-1 P2-1))
+    (net R (pins R1-1 R2-1))
+    (net DP (pins DP1-1 DP2-1))
+    (net DN (pins DN1-1 DN2-1))
+  )
+  (wiring)
+)

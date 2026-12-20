@@ -41,6 +41,11 @@ import { readFixture } from '../helpers/fixtures.js';
  *   y = -3000. N is wired as input, below it, and runs 600 from the straight line of P between x = 8000 and 22000.
  * - `refine`: the pocket of `blockedPocketBoard(850)` in tier S, whose net P is only routed on a lattice finer than one
  *   for the whole board can be, and the pair DP / DN straight across the top of the board, 1000 apart.
+ * - `lift`: the same pocket, whose net R cuts P off until it is lifted, and the short pair DP / DN just above the
+ *   straight line of P outside the pocket, from x = 140700 to 143300: DP at 700 from it, DN 1000 higher.
+ * - `half-inside`: as `lift`, with a keepout from the bottom of the board up to y = 45800 between P2 and the pocket,
+ *   which P goes over. The pair runs across above it, from x = 139000 to 145000, DP at 900 and DN at 1900 from its top,
+ *   astride the top of the region of P: the copper of DP is inside it, that of DN is not.
  */
 const fixture = (name: string): Board => {
   const { board, diagnostics } = loadBoard(readFixture(`router/diff-pair/${name}.dsn`));
@@ -498,6 +503,29 @@ describe('a coupled pair after regions were refined', () => {
     await session.run({});
     const wiring = session.wiring();
     // P is only routed on a lattice over the region of the pocket, which is finer than that of the whole board.
+    expect(session.pitch).toBeLessThan(buildLattice(board, buildProfiles(board, rules), { k: 4, maxLatticeNodes }).pitch);
+    const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    expect([report.unrouted, report.routerIntroduced, report.constraints]).toEqual([0, [], []]);
+    const [dp, dn] = [netNamed(board, 'DP'), netNamed(board, 'DN')];
+    expect(session.drop([{ kind: 'wire', index: wiring.wires.findIndex(({ net }) => net === dp) }])).toBe(2);
+    const after = session.wiring();
+    expect([dp, dn].map((net) => wiresOf(after, net).length)).toEqual([0, 0]);
+    expect(verifyBoardWithConstraints(board, after, {}, advanced).unrouted).toBe(2);
+  }, 60_000);
+
+  it.each([
+    { name: 'lift', when: 'the net that refining routes passes one of its nets only, which lifts both' },
+    { name: 'half-inside', when: 'only one of its nets is inside the region of the net that refining routes, which lifts neither' },
+  ])('stays coupled and is ripped whole when $when', async ({ name }) => {
+    const board = fixture(name);
+    const advanced: AdvancedRuleOptions = { diffPairs: [{ positive: 'DP', negative: 'DN', gapUm: 250, maxUncoupledLengthUm: 5000 }] };
+    const rules = resolveRules(board, {}, advanced);
+    const connectivityOf = (derived: Board) => netConnectivity(derived, EMPTY_WIRING);
+    const maxLatticeNodes = 250_000;
+    const session = createRouteSession(board, rules, connectivityOf(board), { ...limits, maxLatticeNodes }, { connectivityOf });
+    await session.run({});
+    const wiring = session.wiring();
+    // P is only routed on a lattice over the region of the pocket, with R lifted out of its way.
     expect(session.pitch).toBeLessThan(buildLattice(board, buildProfiles(board, rules), { k: 4, maxLatticeNodes }).pitch);
     const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
     expect([report.unrouted, report.routerIntroduced, report.constraints]).toEqual([0, [], []]);
