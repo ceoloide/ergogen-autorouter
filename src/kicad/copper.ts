@@ -68,6 +68,10 @@ export function copperKeepouts(pcb: KicadPcb, clearance: number): { keepouts: Co
       });
     }
     const pieces = graphic.kind === 'text' ? [textBox(graphic, toBoard, inFootprint)] : graphicPieces(graphic, toBoard);
+    if (typeof pieces === 'string') {
+      diagnostics.push({ severity: 'error', code: 'kicad-copper-graphic-unsupported', message: `${what} is ${pieces}`, path });
+      continue;
+    }
     for (const rings of pieces.flatMap((piece) => grown(piece, clearance))) keepouts.push({ layer: graphic.layer, rings });
   }
   return { keepouts, diagnostics };
@@ -124,10 +128,13 @@ function padPiece(shape: PadCopper, place: (point: FinePoint) => FinePoint): Pie
   }
 }
 
-/** The copper of a graphic: a closed shape filled unless it says it is not, and its stroke. */
-function graphicPieces(graphic: Exclude<KicadCopperGraphic, KicadText>, toBoard: ToBoard): Piece[] {
+/**
+ * The copper of a graphic: a closed shape filled as `(fill …)` says, and its stroke; or what makes it unsupported. A
+ * rectangle or circle written without `(fill …)` is filled only if it has no stroke, as KiCad reads it; a polygon is.
+ */
+function graphicPieces(graphic: Exclude<KicadCopperGraphic, KicadText>, toBoard: ToBoard): Piece[] | string {
   const radius = fine(graphic.width ?? '0') / 2;
-  const filled = graphic.fill !== 'no' && graphic.fill !== 'none';
+  const filled = graphic.fill === undefined ? graphic.kind === 'poly' || radius === 0 : graphic.fill !== 'no' && graphic.fill !== 'none';
   const outline = (points: readonly FinePoint[], closed: boolean): Piece[] => [
     ...(closed && filled ? [{ kind: 'polygon', points } as const] : []),
     ...(radius > 0 ? [{ kind: 'stroke', points, closed, radius } as const] : []),
@@ -138,8 +145,8 @@ function graphicPieces(graphic: Exclude<KicadCopperGraphic, KicadText>, toBoard:
     case 'arc':
       return outline(arcThrough(toBoard(graphic.start), toBoard(graphic.mid), toBoard(graphic.end), CHORD_TOLERANCE), false);
     case 'curve': {
-      const [p0, p1, p2, p3] = graphic.points.map(toBoard);
-      if (p0 === undefined || p1 === undefined || p2 === undefined || p3 === undefined) return outline(graphic.points.map(toBoard), false);
+      const [p0, p1, p2, p3, ...more] = graphic.points.map(toBoard);
+      if (p0 === undefined || p1 === undefined || p2 === undefined || p3 === undefined || more.length > 0) return `a Bézier curve of ${graphic.points.length} points, not 4`;
       return outline(bezierPoints([p0, p1, p2, p3], CHORD_TOLERANCE), false);
     }
     case 'rect': {
@@ -151,7 +158,7 @@ function graphicPieces(graphic: Exclude<KicadCopperGraphic, KicadText>, toBoard:
       const end = toBoard(graphic.end);
       const circle = Math.sqrt((end.x - center.x) ** 2 + (end.y - center.y) ** 2);
       // A stroke at least as wide as the circle covers its inside too.
-      if (filled || radius >= circle) return [{ kind: 'disc', center, radius: circle + radius }];
+      if (filled || (radius > 0 && radius >= circle)) return [{ kind: 'disc', center, radius: circle + radius }];
       return outline(circlePoints(center, end, CHORD_TOLERANCE), true);
     }
     case 'poly':

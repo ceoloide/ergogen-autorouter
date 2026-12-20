@@ -34,22 +34,21 @@ const ORIGIN: FinePoint = { x: 0, y: 0 };
 /**
  * The copper of a pad, or its hole if it is an unplated pad whose copper lies within the hole (B18): it has no copper
  * layer, or it is a circle or an oval no larger than its drill either way. Plated drills are not exported. The copper
- * is moved by the drill's offset, which KiCad writes as that of the pad's shape from the pad's position.
+ * is moved by the drill's offset, which KiCad writes as that of the pad's shape from the pad's position, where the hole
+ * stays.
  */
 export function exportPad(pad: KicadPad): PadExport {
   const drillOffset = pad.drill?.offset;
   const centered = drillOffset === undefined || (fine(drillOffset.x) === 0 && fine(drillOffset.y) === 0);
   if (pad.type === 'np_thru_hole') {
     const { drill } = pad;
-    if (drill === undefined) return { kind: 'unsupported', reason: 'an unplated pad without a drill' };
+    // `(drill (offset x y))` alone has no hole.
+    if (drill === undefined || fine(drill.width) <= 0) return { kind: 'unsupported', reason: 'an unplated pad without a drill' };
     const drillWidth = fine(drill.width);
     const drillHeight = fine(drill.height ?? drill.width);
     const isRound = pad.shape === 'circle' || pad.shape === 'oval';
     const withinHole = pad.copper.length === 0 || (centered && isRound && fine(pad.size.x) <= drillWidth && fine(pad.size.y) <= drillHeight);
-    if (withinHole) {
-      const offset = drillOffset === undefined ? ORIGIN : { x: fine(drillOffset.x), y: fine(drillOffset.y) };
-      return { kind: 'hole', circles: holeCircles(offset, drillWidth, drill.oval ? drillHeight : drillWidth) };
-    }
+    if (withinHole) return { kind: 'hole', circles: holeCircles(ORIGIN, drillWidth, drill.oval ? drillHeight : drillWidth) };
   }
   if (pad.copper.length === 0) return { kind: 'none' };
   const copper = padCopper(pad);

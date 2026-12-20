@@ -56,8 +56,14 @@ describe('exportKicadPcb: unplated pads (B18)', () => {
     for (const point of boundaryOf(slot)) expect(distanceTo(point, circles)).toBeLessThanOrEqual(1e-6);
   });
 
-  it('reports kicad-pad-unsupported for an unplated pad without a drill', () => {
+  it('keeps the hole of an unplated pad at its position whatever the offset of the drill, as KiCad 10 does', () => {
+    const { board: built } = exported(board(npth('circle', '2 2', '2 (offset 1 0)', '"*.Mask"')));
+    expect(built.holes).toEqual([{ shape: { skeleton: { kind: 'point', at: { x: 200_000, y: -200_000 } }, radius: 10_000 }, exemptNet: null }]);
+  });
+
+  it('reports kicad-pad-unsupported for an unplated pad without a drill, or with an offset but no drill size', () => {
     expect(errorCodes(board('(pad "" np_thru_hole circle (at 0 0) (size 2 2) (layers "*.Cu"))'))).toEqual(['kicad-pad-unsupported']);
+    expect(errorCodes(board(npth('circle', '2 2', '(offset 1 0)', '"*.Mask"')))).toEqual(['kicad-pad-unsupported']);
   });
 });
 

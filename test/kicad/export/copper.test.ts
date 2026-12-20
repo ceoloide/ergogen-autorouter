@@ -70,6 +70,46 @@ describe('exportKicadPcb: copper graphics and texts', () => {
     expect(distanceTo(mm(21.65, 10), areas)).toBeGreaterThan(0);
   });
 
+  it('reads a rectangle or circle without (fill …) as filled only if it has no stroke, as KiCad 10 does', () => {
+    // KiCad 10.0.9 loads the stroked ones, in a footprint too, as outlines, and the others as filled.
+    const stroked = (width: string): string => `(stroke (width ${width}) (type solid))`;
+    const { board } = exported(
+      kicadBoard(
+        `${outline(40, 30)} (gr_rect (start 2 2) (end 8 8) ${stroked('0.2')} (layer "F.Cu"))` +
+          ` (gr_circle (center 15 5) (end 18 5) ${stroked('0.2')} (layer "F.Cu"))` +
+          ` ${footprint('L1', '30 5', `(fp_rect (start -3 -3) (end 3 3) ${stroked('0.2')} (layer "F.Cu"))`)}` +
+          ` (gr_rect (start 2 12) (end 8 18) ${stroked('0')} (layer "B.Cu"))` +
+          ` (gr_circle (center 15 15) (end 18 15) ${stroked('0')} (layer "B.Cu"))`,
+      ),
+    );
+    const front = keptOut(board, 'F.Cu');
+    for (const [x, y] of [[2, 5], [18, 5], [27, 5]] as const) expect(distanceTo(mm(x, y), front)).toBe(0);
+    for (const [x, y] of [[5, 5], [15, 5], [30, 5]] as const) expect(distanceTo(mm(x, y), front)).toBeGreaterThan(0);
+    const back = keptOut(board, 'B.Cu');
+    for (const [x, y] of [[5, 15], [15, 15]] as const) expect(distanceTo(mm(x, y), back)).toBe(0);
+  });
+
+  it('keeps nothing out for a circle with neither a fill nor a stroke', () => {
+    const none = (end: string): string => `(gr_circle (center 15 10) (end ${end}) (stroke (width 0) (type solid)) (fill no) (layer "F.Cu"))`;
+    const { board, diagnostics } = exported(kicadBoard(`${outline()} ${none('15 10')} ${none('17 10')}`));
+    expect(diagnostics).toEqual([]);
+    expect(keptOut(board, 'F.Cu')).toEqual([]);
+  });
+
+  it('keeps out the stroke of a Bézier curve, and reports one of other than 4 points', () => {
+    const curve = (points: string): string => `(gr_curve (pts ${points}) (stroke (width 0.2) (type solid)) (layer "F.Cu"))`;
+    const { board, diagnostics } = exported(kicadBoard(`${outline()} ${curve('(xy 5 10) (xy 7 6) (xy 13 6) (xy 15 10)')}`));
+    expect(diagnostics).toEqual([]);
+    const areas = keptOut(board, 'F.Cu');
+    // Its ends and its middle, at (10, 7) mm, but not the point 3 mm below that.
+    for (const [x, y] of [[5, 10], [10, 7], [15, 10]] as const) expect(distanceTo(mm(x, y), areas)).toBe(0);
+    expect(distanceTo(mm(10, 10), areas)).toBeGreaterThan(0);
+    expect(errorCodes(kicadBoard(`${outline()} ${curve('(xy 5 5) (xy 6 6) (xy 7 5)')} ${curve('(xy 5 10) (xy 6 11) (xy 7 11) (xy 8 10) (xy 9 10)')}`))).toEqual([
+      'kicad-copper-graphic-unsupported',
+      'kicad-copper-graphic-unsupported',
+    ]);
+  });
+
   it("keeps a text's box out, as KiCad 10 measures the text, mirrored or not", () => {
     // KiCad 10.0.9 gives these texts the boxes from (115.997, 96.279) and (116.007, 96.279) to their positions' x and y 101.501.
     const text = (layer: string, x: string, justify: string): string =>
