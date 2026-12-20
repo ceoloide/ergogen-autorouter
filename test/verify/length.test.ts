@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Board, Wiring } from '../../src/model/board.js';
-import type { AdvancedRuleOptions, LengthRule, MatchGroupRule } from '../../src/model/rules.js';
+import type { LengthRule, MatchGroupRule, RuleOptions } from '../../src/model/rules.js';
 import { parseSes } from '../../src/ses/parse.js';
 import { writeSes } from '../../src/ses/write.js';
-import type { ConstraintIssue, VerifyResult } from '../../src/verify/report.js';
-import { verifyBoardWithConstraints } from '../../src/verify/verify.js';
+import type { ConstraintIssue, VerifyReport } from '../../src/verify/report.js';
+import { verifyBoard } from '../../src/verify/verify.js';
 import { DP_N, DP_P, LEN, LEN_ROUTE, LEN_STUB, LV_WIRE, PAIR, TREE, TREE_ROUTE, fixtureBoard, merge } from '../fixtures/advanced-rules/board.js';
 
 // The stub of LEN is input wiring, so that it is measured but its open end is not a router violation.
@@ -14,8 +14,8 @@ const T1 = { ref: 'T1', pin: '1' };
 const T2 = { ref: 'T2', pin: '1' };
 const T3 = { ref: 'T3', pin: '1' };
 
-function verify(advanced: AdvancedRuleOptions, routed: Wiring = ROUTED): VerifyResult {
-  const report = verifyBoardWithConstraints(board, routed, undefined, advanced);
+function verify(advanced: RuleOptions, routed: Wiring = ROUTED): VerifyReport {
+  const report = verifyBoard(board, routed, advanced);
   // Constraints are never violations.
   expect([report.routerIntroduced, report.preExisting]).toEqual([[], []]);
   return report;
@@ -83,7 +83,7 @@ describe('length-match', () => {
 
 describe('the advanced rules from DSN to SES', () => {
   it('give the same report on the routing as written to and read from an SES', () => {
-    const advanced: AdvancedRuleOptions = {
+    const advanced: RuleOptions = {
       creepageRules: [{ netsA: ['HV'], netsB: ['LV'], clearanceUm: 7600.1 }],
       diffPairs: [{ name: 'USB', positive: 'DP_P', negative: 'DP_N', gapUm: 750, widthUm: 250, maxSkewUm: 3999.9, maxUncoupledLengthUm: 14000 }],
       lengthRules: [{ net: 'LEN', maxUm: 25000 }],
@@ -93,12 +93,12 @@ describe('the advanced rules from DSN to SES', () => {
     const { content, diagnostics } = parseSes(writeSes(board, routed), board);
     expect(diagnostics).toEqual([]);
     if (content === undefined) throw new Error('the SES did not parse');
-    const report = verifyBoardWithConstraints(board, content.routed, undefined, advanced);
+    const report = verifyBoard(board, content.routed, advanced);
     expect(report.routerIntroduced.map(({ kind }) => kind).sort()).toEqual(['creepage', 'dangling']);
     expect(report.constraints).toEqual([
       { kind: 'diff-pair-skew', nets: [DP_P, DP_N], actualUm: 4000, targetUm: 3999.9, group: 'USB' },
       { kind: 'length-max', nets: [LEN], actualUm: 26000, targetUm: 25000 },
     ]);
-    expect(report.constraints).toEqual(verifyBoardWithConstraints(board, routed, undefined, advanced).constraints);
+    expect(report.constraints).toEqual(verifyBoard(board, routed, advanced).constraints);
   });
 });

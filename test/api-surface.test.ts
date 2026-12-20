@@ -9,8 +9,14 @@ import type {
   AutorouteOptions,
   AutorouteResult,
   AutorouterClient,
+  ConstraintIssue,
+  ConstraintKind,
+  CreepageRule,
   Diagnostic,
+  DiffPairRule,
   DsnDocument,
+  LengthRule,
+  MatchGroupRule,
   NetClassRule,
   Request,
   Response,
@@ -85,6 +91,42 @@ interface SpecM7RuleOptions extends SpecRuleOptions {
   netClasses?: Readonly<Record<string, SpecNetClassRule>>;
   minimums?: { width?: number; clearance?: number; viaDiameter?: number; viaDrill?: number };
 }
+// The advanced rules of M8 (0.1.0), all optional, so that a caller of 0.0.1 is unaffected.
+interface SpecCreepageRule {
+  readonly netsA: readonly string[];
+  readonly netsB: readonly string[];
+  readonly clearanceUm: number;
+  readonly outerLayersOnly?: boolean;
+}
+interface SpecDiffPairRule {
+  readonly name?: string;
+  readonly positive: string;
+  readonly negative: string;
+  readonly gapUm: number;
+  readonly widthUm?: number;
+  readonly maxUncoupledLengthUm?: number;
+  readonly maxSkewUm?: number;
+}
+interface SpecLengthRule {
+  readonly net: string;
+  readonly minUm?: number;
+  readonly maxUm?: number;
+  readonly fromPin?: { readonly ref: string; readonly pin: string };
+  readonly toPin?: { readonly ref: string; readonly pin: string };
+}
+interface SpecMatchGroupRule {
+  readonly name: string;
+  readonly nets: readonly string[];
+  readonly toleranceUm: number;
+  readonly targetUm?: number;
+}
+interface SpecM8RuleOptions extends SpecM7RuleOptions {
+  creepageRules?: readonly SpecCreepageRule[];
+  diffPairs?: readonly SpecDiffPairRule[];
+  lengthRules?: readonly SpecLengthRule[];
+  matchGroups?: readonly SpecMatchGroupRule[];
+  allowStackedVias?: boolean;
+}
 interface SpecAutorouteOptions extends SpecRuleOptions {
   seed?: number;
   maxPasses?: number;
@@ -100,6 +142,19 @@ interface SpecVerifyReport {
   unrouted: number;
   routerIntroduced: readonly Violation[];
   preExisting: readonly Violation[];
+}
+type SpecConstraintKind = 'length-min' | 'length-max' | 'length-match' | 'diff-pair-skew' | 'diff-pair-uncoupled';
+interface SpecConstraintIssue {
+  readonly kind: SpecConstraintKind;
+  readonly nets: readonly number[];
+  readonly actualUm: number;
+  readonly targetUm: number;
+  readonly toleranceUm?: number;
+  readonly group?: string;
+}
+// Of M8: the lengths and skews that miss their targets, which are not violations.
+interface SpecM8VerifyReport extends SpecVerifyReport {
+  readonly constraints: readonly SpecConstraintIssue[];
 }
 interface SpecAutorouteResult {
   ses: string;
@@ -128,14 +183,22 @@ describe('types of ARCHITECTURE §3.6', () => {
     expectTypeOf<SerializableOptions>().toExtend<SpecSerializableOptions>();
   });
 
-  it('the rule options are the Phase 1 options plus the overrides of M7', () => {
-    expectTypeOf<SpecM7RuleOptions>().toEqualTypeOf<RuleOptions>();
+  it('the rule options are the Phase 1 options plus the overrides of M7 and the advanced rules of M8', () => {
+    expectTypeOf<SpecM8RuleOptions>().toEqualTypeOf<RuleOptions>();
+    expectTypeOf<SpecM7RuleOptions>().toExtend<RuleOptions>();
     expectTypeOf<SpecNetClassRule>().toEqualTypeOf<NetClassRule>();
+    expectTypeOf<SpecCreepageRule>().toEqualTypeOf<CreepageRule>();
+    expectTypeOf<SpecDiffPairRule>().toEqualTypeOf<DiffPairRule>();
+    expectTypeOf<SpecLengthRule>().toEqualTypeOf<LengthRule>();
+    expectTypeOf<SpecMatchGroupRule>().toEqualTypeOf<MatchGroupRule>();
   });
 
-  it('the exported result is assignable to the result shape', () => {
+  it('the exported result is assignable to the result shape, which M8 extends with constraints', () => {
     expectTypeOf<AutorouteResult>().toExtend<SpecAutorouteResult>();
     expectTypeOf<VerifyReport>().toExtend<SpecVerifyReport>();
+    expectTypeOf<VerifyReport>().toExtend<SpecM8VerifyReport>();
+    expectTypeOf<SpecConstraintIssue>().toEqualTypeOf<ConstraintIssue>();
+    expectTypeOf<SpecConstraintKind>().toEqualTypeOf<ConstraintKind>();
   });
 
   it('the functions have the signatures of §3.6', () => {

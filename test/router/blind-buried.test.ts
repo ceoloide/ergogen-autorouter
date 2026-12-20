@@ -3,7 +3,7 @@ import { autoroute } from '../../src/autoroute.js';
 import type { Point } from '../../src/geom/point.js';
 import { type Board, EMPTY_WIRING, type NetId, type Via, type Wire, type Wiring } from '../../src/model/board.js';
 import { loadBoard } from '../../src/model/load.js';
-import { type AdvancedRuleOptions, resolveRules } from '../../src/model/rules.js';
+import { type RuleOptions, resolveRules } from '../../src/model/rules.js';
 import { buildAccess } from '../../src/router/access.js';
 import { cleanupWiring } from '../../src/router/cleanup.js';
 import { type RouterContext, createSearchScratch } from '../../src/router/context.js';
@@ -34,9 +34,9 @@ const ONE_NET = fixture('stacked')
   .replace('(class Top A (circuit (use_via BlindTop))', '(class Both N (circuit (use_via BlindTop BlindBottom))')
   .replace(/\(class Bottom B .*\n/, '\n');
 
-function contextOf(dsn: string, advanced: AdvancedRuleOptions = {}): RouterContext {
+function contextOf(dsn: string, advanced: RuleOptions = {}): RouterContext {
   const { board } = loadBoard(dsn);
-  const rules = resolveRules(board, {}, advanced);
+  const rules = resolveRules(board, advanced);
   const profiles = buildProfiles(board, rules);
   const lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes: Infinity });
   const maps = buildStaticMaps(board, rules, profiles, lattice);
@@ -62,9 +62,9 @@ const limits = { seed: DEFAULT_SEED, maxPasses: 100, effortLimit: Infinity, time
 /** Enough to route the board, and to give up soon on a connection that cannot be made. */
 const EFFORT = 1_000_000;
 
-async function routed(dsn: string, advanced: AdvancedRuleOptions = {}, effortLimit = Infinity) {
+async function routed(dsn: string, advanced: RuleOptions = {}, effortLimit = Infinity) {
   const { board } = loadBoard(dsn);
-  const session = createRouteSession(board, resolveRules(board, {}, advanced), netConnectivity(board, EMPTY_WIRING), { ...limits, effortLimit });
+  const session = createRouteSession(board, resolveRules(board, advanced), netConnectivity(board, EMPTY_WIRING), { ...limits, effortLimit });
   await session.run({});
   return { board, session };
 }

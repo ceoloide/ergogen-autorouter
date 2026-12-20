@@ -4,7 +4,7 @@ A PCB autorouter for [Ergogen UI](https://github.com/ceoloide/ergogen-gui), writ
 
 - Pure TypeScript with no runtime dependencies, no native code and no WebAssembly. The library runs in a browser Web Worker as well as in Node.
 - Wires and vias that are already in the DSN, in `(wiring …)`, stay as they are and count as connections. Ergogen's reversible keyboard footprints rely on this.
-- Made and tested for boards with up to 4 routable layers, through vias, power planes, keep-outs and several net classes.
+- Made and tested for boards with up to 4 routable layers, through vias, power planes, keep-outs and several net classes. Boards with more layers, blind and buried vias, creepage distances, differential pairs and length matching are supported as well (see [Advanced rules](#advanced-rules)).
 
 The package is not published yet (`"private": true`).
 
@@ -41,7 +41,7 @@ console.log(result.report.unrouted, result.stats.passes);
 | `BusyError` | From a worker client that is already routing another board. |
 | `VERSION` | The version of the library. |
 
-The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `NetClassRule`, `RouteProgress`, `VerifyReport`, `Violation`, `NetConnectivity`, `Diagnostic`, `DsnDocument`, `AutorouterClient`, `SerializableOptions`, `Request` and `Response` are exported too. `test/api-surface.test.ts` holds this surface fixed.
+The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `NetClassRule`, `CreepageRule`, `DiffPairRule`, `LengthRule`, `MatchGroupRule`, `RouteProgress`, `VerifyReport`, `Violation`, `ConstraintIssue`, `ConstraintKind`, `NetConnectivity`, `Diagnostic`, `DsnDocument`, `AutorouterClient`, `SerializableOptions`, `Request` and `Response` are exported too. `test/api-surface.test.ts` holds this surface fixed.
 
 ### Options
 
@@ -57,6 +57,20 @@ The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `NetClassRule`, 
 | `minimums` | None | Floors `{ width?, clearance?, viaDiameter?, viaDrill? }` under the rules of every class, from the DSN or from the two options above. `width` also floors `minNeckWidth`. Each raised value is a `rule-raised-to-minimum` warning. |
 
 A `NetClassRule` is `{ width?, clearance?, via? }`, where `via` is `{ diameter, drill }` of a through via. A class's width and clearance are `max(minimums, netClasses[name] ?? allNetClasses ?? the DSN's)`; the board's defaults, which rule copper without a net, take `allNetClasses` and `minimums` the same way. The clearance between two SMD pads never changes. A via that the rules need is named `Via[0-<n-1>]_<diameter>:<drill>_um`, and the DSN's own via padstacks keep their place, so its wiring stays valid. The drill of a DSN via is only known if its padstack has a name of that form; otherwise `minimums.viaDiameter` and `minimums.viaDrill` leave the class's via as it is, with a `rule-via-drill-unknown` warning, unless `netClasses` or `allNetClasses` give the class a `via`. A length that is not finite and above 0, or a drill not smaller than its via, is a `RangeError`. With none of the three options set, every result is the same as without them.
+
+#### Advanced rules
+
+Since version 0.1.0 the rules also take these, all optional; without them every result is the same as in 0.0.1. They name nets and pins of the DSN, and a net or pin that the board does not have, a negative length or a net in two differential pairs is a `RangeError`.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `creepageRules` | None | `{ netsA, netsB, clearanceUm, outerLayersOnly? }`: copper of `netsA` and of `netsB` keeps `clearanceUm` apart over the board surface, which goes around slots and cutouts. Only on the front and back layers unless `outerLayersOnly` is `false`. |
+| `diffPairs` | None | `{ name?, positive, negative, gapUm, widthUm?, maxUncoupledLengthUm?, maxSkewUm? }`: the two nets are routed side by side `gapUm` apart, both at `widthUm` if given, with paired vias. |
+| `lengthRules` | None | `{ net, minUm?, maxUm?, fromPin?, toPin? }`: bounds on the length of a net between two pins `{ ref, pin }`, or between its farthest pads. |
+| `matchGroups` | None | `{ name, nets, toleranceUm, targetUm? }`: the lengths of the nets are within `toleranceUm` of `targetUm`, or of the longest of them. |
+| `allowStackedVias` | `true` | Whether two blind or buried vias whose layers do not overlap may stand at one point. |
+
+Blind and buried vias need no option: a via padstack of the DSN with copper on only some layers is one. The router meets length rules, match groups and `maxSkewUm` by adding 45° lobes to its wires where there is legal room; it never breaks a clearance for them. A creepage distance or a gap between the wires of a pair that is too small is a violation (`creepage`, `diff-pair-gap`). A length or skew that misses its target is not: it is an entry of `report.constraints`, `{ kind, nets, actualUm, targetUm, toleranceUm?, group? }` with `kind` one of `length-min`, `length-max`, `length-match`, `diff-pair-skew` and `diff-pair-uncoupled`, and the router adds a `length-unmet` or `skew-unmet` warning. Nothing is removed for a constraint, and `status` does not depend on them. The DSN cannot carry these rules; they are options only.
 
 `autoroute` also takes:
 
@@ -78,8 +92,8 @@ A `NetClassRule` is `{ width?, clearance?, via? }`, where `via` is `{ diameter, 
 - `ses`: the SES text. It has the wiring of the DSN, unchanged, and the wires and vias that the router added.
 - `status`: `complete` if no connection is missing, else `partial`.
 - `stoppedBy`: `converged` if no two nets were in each other's way at the end or their number stopped going down; otherwise the limit that ended the run: `passes`, `effort` or `time`.
-- `report`: what `verifySes` returns for `ses` with the same rules. `unrouted` counts the missing connections, `nets` has them per net, `routerIntroduced` holds the violations of the router's copper (always empty here) and `preExisting` those that were in the DSN already.
-- `diagnostics`: warnings about the input, and an `internal-legality` warning for each connection that the final check removed.
+- `report`: what `verifySes` returns for `ses` with the same rules. `unrouted` counts the missing connections, `nets` has them per net, `routerIntroduced` holds the violations of the router's copper (always empty here), `preExisting` those that were in the DSN already, and `constraints` the lengths and skews that miss the targets of the [advanced rules](#advanced-rules).
+- `diagnostics`: warnings about the input, a `length-unmet`, `skew-unmet` or `length-branched-net-skipped` warning for each length that the router could not tune, and an `internal-legality` warning for each connection that the final check removed.
 - `stats`: `passes`, `expansions` and the lattice pitch `pitchNm`.
 
 ### Determinism

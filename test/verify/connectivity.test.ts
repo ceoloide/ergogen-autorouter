@@ -151,6 +151,6 @@ describe('verifyBoard', () => {
     const board = load('planes');
     const nets: readonly NetConnectivity[] = netConnectivity(board, EMPTY_WIRING);
     expect(nets.map(({ net }) => net)).toEqual([0, 1, 2]);
-    expect(verifyBoard(board, EMPTY_WIRING)).toEqual({ unrouted: 5, nets, routerIntroduced: [], preExisting: [] });
+    expect(verifyBoard(board, EMPTY_WIRING)).toEqual({ unrouted: 5, nets, routerIntroduced: [], preExisting: [], constraints: [] });
   });
 });

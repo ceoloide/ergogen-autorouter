@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Board, NetId, Wire, Wiring } from '../../src/model/board.js';
-import { type AdvancedRuleOptions, type CreepageRule, type LengthRule, type MatchGroupRule, resolveRules } from '../../src/model/rules.js';
+import { type CreepageRule, type LengthRule, type MatchGroupRule, type RuleOptions, resolveRules } from '../../src/model/rules.js';
 import { type MeanderResult, tuneLengths } from '../../src/router/meander.js';
 import { parseSes } from '../../src/ses/parse.js';
 import { writeSes } from '../../src/ses/write.js';
 import { lengthMeter } from '../../src/verify/length.js';
-import type { VerifyResult } from '../../src/verify/report.js';
-import { verifyBoardWithConstraints } from '../../src/verify/verify.js';
+import type { VerifyReport } from '../../src/verify/report.js';
+import { verifyBoard } from '../../src/verify/verify.js';
 import { BOX, BUS0, BUS1, BUS2, BUS3, DIAG, DP_N, DP_P, LV, ROUTED, SINGLE, TREE, fixtureBoard } from '../fixtures/router/meander/board.js';
 
 const board: Board = fixtureBoard();
@@ -14,41 +14,41 @@ const T1 = { ref: 'T1', pin: '1' };
 const T3 = { ref: 'T3', pin: '1' };
 
 const SINGLE_RULE: LengthRule = { net: 'SINGLE', minUm: 33000 };
-const SINGLE_MIN: AdvancedRuleOptions = { lengthRules: [SINGLE_RULE] };
+const SINGLE_MIN: RuleOptions = { lengthRules: [SINGLE_RULE] };
 const BUS: MatchGroupRule = { name: 'bus', nets: ['BUS0', 'BUS1', 'BUS2', 'BUS3'], toleranceUm: 50 };
-const BUS_GROUP: AdvancedRuleOptions = { matchGroups: [BUS] };
-const pair = (maxUncoupledLengthUm?: number): AdvancedRuleOptions => ({
+const BUS_GROUP: RuleOptions = { matchGroups: [BUS] };
+const pair = (maxUncoupledLengthUm?: number): RuleOptions => ({
   diffPairs: [{ name: 'USB', positive: 'DP_P', negative: 'DP_N', gapUm: 250, maxSkewUm: 25, ...(maxUncoupledLengthUm === undefined ? {} : { maxUncoupledLengthUm }) }],
 });
-const LV_MIN: AdvancedRuleOptions = { lengthRules: [{ net: 'LV', minUm: 45000 }] };
+const LV_MIN: RuleOptions = { lengthRules: [{ net: 'LV', minUm: 45000 }] };
 const HV_LV: CreepageRule = { netsA: ['HV'], netsB: ['LV'], clearanceUm: 1500 };
-const CREEPAGE: AdvancedRuleOptions = { ...LV_MIN, creepageRules: [HV_LV] };
+const CREEPAGE: RuleOptions = { ...LV_MIN, creepageRules: [HV_LV] };
 const TREE_RULE: LengthRule = { net: 'TREE', minUm: 25000, fromPin: T1, toPin: T3 };
-const TREE_PINS: AdvancedRuleOptions = { lengthRules: [TREE_RULE] };
+const TREE_PINS: RuleOptions = { lengthRules: [TREE_RULE] };
 const DIAG_RULE: LengthRule = { net: 'DIAG', minUm: 31000 };
-const DIAG_MIN: AdvancedRuleOptions = { lengthRules: [DIAG_RULE] };
-const BOX_MIN: AdvancedRuleOptions = { lengthRules: [{ net: 'BOX', minUm: 40000 }] };
+const DIAG_MIN: RuleOptions = { lengthRules: [DIAG_RULE] };
+const BOX_MIN: RuleOptions = { lengthRules: [{ net: 'BOX', minUm: 40000 }] };
 
 /** Every case that the rules can meet, together. */
-const SOLVABLE: AdvancedRuleOptions = {
+const SOLVABLE: RuleOptions = {
   ...pair(3000),
   creepageRules: [HV_LV],
   lengthRules: [SINGLE_RULE, TREE_RULE, DIAG_RULE],
   matchGroups: [BUS],
 };
 
-const tune = (advanced: AdvancedRuleOptions, routed: Wiring = ROUTED): MeanderResult => tuneLengths(board, resolveRules(board, undefined, advanced), routed);
+const tune = (advanced: RuleOptions, routed: Wiring = ROUTED): MeanderResult => tuneLengths(board, resolveRules(board, advanced), routed);
 
 /** The report of the verifier on the tuned wiring, which must have no violation at all. */
-function verified(advanced: AdvancedRuleOptions, { wiring }: MeanderResult): VerifyResult {
-  const report = verifyBoardWithConstraints(board, wiring, undefined, advanced);
+function verified(advanced: RuleOptions, { wiring }: MeanderResult): VerifyReport {
+  const report = verifyBoard(board, wiring, advanced);
   expect([report.routerIntroduced, report.preExisting, report.unrouted]).toEqual([[], [], 0]);
   return report;
 }
 
 /** The length of the net in µm, as the verifier measures it. */
-const lengthUm = (advanced: AdvancedRuleOptions, wiring: Wiring, net: NetId): number => {
-  const length = lengthMeter(board, wiring, resolveRules(board, undefined, advanced)).of(net);
+const lengthUm = (advanced: RuleOptions, wiring: Wiring, net: NetId): number => {
+  const length = lengthMeter(board, wiring, resolveRules(board, advanced)).of(net);
   if (length === null) throw new Error(`net ${net} is not connected`);
   return length / 10;
 };
@@ -136,7 +136,7 @@ describe('match groups', () => {
       wires: ROUTED.wires.map((wire) => (wire.net === BUS0 ? alone('BUS0', 29000) : wire.net === BUS1 ? alone('BUS1', 29000) : [wire])).flat(),
       vias: [],
     };
-    const { routerIntroduced } = verifyBoardWithConstraints(board, merged, undefined, BUS_GROUP);
+    const { routerIntroduced } = verifyBoard(board, merged, BUS_GROUP);
     const between = routerIntroduced.filter(({ kind, a, b }) => (kind === 'clearance' || kind === 'short') && [a.net, b?.net].sort().join() === `${BUS0},${BUS1}`);
     expect(between.length).toBeGreaterThan(0);
   });
@@ -162,7 +162,7 @@ describe('differential pairs', () => {
   });
 
   it('are lengthened together by a length rule on one of them, which keeps the skew', () => {
-    const advanced: AdvancedRuleOptions = { ...pair(), lengthRules: [{ net: 'DP_N', minUm: 43000 }] };
+    const advanced: RuleOptions = { ...pair(), lengthRules: [{ net: 'DP_N', minUm: 43000 }] };
     const result = tune(advanced);
     expect(verified(advanced, result).constraints).toEqual([]);
     expect(lengthUm(advanced, result.wiring, DP_N)).toBeGreaterThanOrEqual(43000);
@@ -201,7 +201,7 @@ describe('nets of more than two pins', () => {
 
   it('count towards the aim of a match group as the verifier measures them, though they are not tuned', () => {
     // TREE is 30000 from T1 to T2, more than the 29000 of BUS3.
-    const advanced: AdvancedRuleOptions = { matchGroups: [{ name: 'mixed', nets: ['BUS3', 'TREE'], toleranceUm: 50 }] };
+    const advanced: RuleOptions = { matchGroups: [{ name: 'mixed', nets: ['BUS3', 'TREE'], toleranceUm: 50 }] };
     const result = tune(advanced);
     expect(codes(result)).toEqual(['length-branched-net-skipped']);
     expect(verified(advanced, result).constraints).toEqual([]);
@@ -239,7 +239,7 @@ describe('from DSN to SES', () => {
       const { content, diagnostics } = parseSes(writeSes(board, result.wiring), board);
       expect(diagnostics).toEqual([]);
       if (content === undefined) throw new Error('the SES did not parse');
-      const report = verifyBoardWithConstraints(board, content.routed, undefined, advanced);
+      const report = verifyBoard(board, content.routed, advanced);
       expect([report.routerIntroduced, report.preExisting, report.unrouted]).toEqual([[], [], 0]);
       expect(report.constraints).toEqual(verified(advanced, result).constraints);
       if (advanced === SOLVABLE) expect(report.constraints).toEqual([]);

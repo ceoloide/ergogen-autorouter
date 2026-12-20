@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Wiring } from '../../src/model/board.js';
 import type { DiffPairRule } from '../../src/model/rules.js';
-import type { VerifyResult } from '../../src/verify/report.js';
-import { verifyBoardWithConstraints } from '../../src/verify/verify.js';
+import type { VerifyReport } from '../../src/verify/report.js';
+import { verifyBoard } from '../../src/verify/verify.js';
 import { DP_N, DP_P, F, PAIR, fixtureBoard, wire } from '../fixtures/advanced-rules/board.js';
 
 const board = fixtureBoard();
@@ -11,8 +11,8 @@ const STRAIGHT: Wiring = {
   vias: [],
 };
 
-function verify(rule: Partial<DiffPairRule>, routed: Wiring = PAIR): VerifyResult {
-  return verifyBoardWithConstraints(board, routed, undefined, { diffPairs: [{ positive: 'DP_P', negative: 'DP_N', gapUm: 750, widthUm: 250, ...rule }] });
+function verify(rule: Partial<DiffPairRule>, routed: Wiring = PAIR): VerifyReport {
+  return verifyBoard(board, routed, { diffPairs: [{ positive: 'DP_P', negative: 'DP_N', gapUm: 750, widthUm: 250, ...rule }] });
 }
 
 describe('diff-pair-gap', () => {
@@ -26,7 +26,7 @@ describe('diff-pair-gap', () => {
   });
 
   it('is only between the two nets of a pair', () => {
-    const { routerIntroduced } = verifyBoardWithConstraints(board, PAIR, undefined, { diffPairs: [{ positive: 'DP_P', negative: 'LEN', gapUm: 20000, widthUm: 250 }] });
+    const { routerIntroduced } = verifyBoard(board, PAIR, { diffPairs: [{ positive: 'DP_P', negative: 'LEN', gapUm: 20000, widthUm: 250 }] });
     expect(routerIntroduced.filter(({ kind }) => kind === 'diff-pair-gap')).toEqual([]);
   });
 });

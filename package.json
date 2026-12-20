@@ -1,6 +1,6 @@
 {
   "name": "@ceoloide/ergogen-autorouter",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Clean-room MIT TypeScript Specctra DSN to SES PCB autorouter for Ergogen UI",
   "license": "MIT",
   "private": true,

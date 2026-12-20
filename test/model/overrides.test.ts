@@ -186,6 +186,25 @@ describe('mergeRuleOptions', () => {
     });
   });
 
+  it('replaces each list of advanced rules, and whether vias may stack, as a whole', () => {
+    const pair = { positive: 'P', negative: 'N', gapUm: 200 };
+    const earlier: RuleOptions = {
+      creepageRules: [{ netsA: ['HV'], netsB: ['LV'], clearanceUm: 3000 }],
+      diffPairs: [pair],
+      lengthRules: [{ net: 'A', minUm: 1000 }],
+      allowStackedVias: false,
+    };
+    const later: RuleOptions = { lengthRules: [{ net: 'B', maxUm: 2000 }], matchGroups: [{ name: 'bus', nets: ['A', 'B'], toleranceUm: 50 }], allowStackedVias: true };
+    expect(mergeRuleOptions(earlier, { edgeClearance: 500 }, later)).toStrictEqual({
+      edgeClearance: 500,
+      creepageRules: [{ netsA: ['HV'], netsB: ['LV'], clearanceUm: 3000 }],
+      diffPairs: [pair],
+      lengthRules: [{ net: 'B', maxUm: 2000 }],
+      matchGroups: [{ name: 'bus', nets: ['A', 'B'], toleranceUm: 50 }],
+      allowStackedVias: true,
+    });
+  });
+
   it('is associative', () => {
     for (const [x, y, z] of [[a, b, c], [c, b, a], [b, a, c], [a, a, b]] as const) {
       const all = mergeRuleOptions(x, y, z);
