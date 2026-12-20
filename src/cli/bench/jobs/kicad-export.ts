@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { writeDsn } from '../../../dsn/write.js';
 import { pointSkeletonDistance } from '../../../geom/distance.js';
 import { buildGridIndex } from '../../../geom/grid-index.js';
@@ -10,8 +12,10 @@ import { parseKicadPcb } from '../../../kicad/parse.js';
 import { type Board, EMPTY_WIRING, type Pad } from '../../../model/board.js';
 import { loadBoard } from '../../../model/load.js';
 import type { RuleOptions } from '../../../model/rules.js';
+import { viaPadstackName } from '../../../model/via-name.js';
 import { verifyBoard } from '../../../verify/verify.js';
 import { openCorpusFile } from '../corpus.js';
+import { listAt, numberAt, objectAt, stringAt } from '../json.js';
 import type { BoardJob } from '../runner.js';
 
 export interface KicadExportResult {
@@ -37,10 +41,44 @@ const STRAIGHT = 1.001;
 const CURVED = 100;
 /** Distance between points sampled along a boundary: 1 µm. */
 const STEP = 10;
-/** KiCad 10 writes the radius of an unplated hole larger by the board's hole clearance, its default here (B12). */
+/**
+ * KiCad 10 writes the radius of an unplated hole larger by the board's hole clearance (B12): that of the project file
+ * if the board has one, KiCad's default otherwise.
+ */
 const HOLE_ENLARGEMENT = umToUnits(KICAD_DEFAULT_RULES.holeClearance ?? 0);
+/** What the `compared` of a board counts when the reference's net classes are those of the project file. */
+export const PROJECT_RULES = 'rules of the project file';
 /** At most this many messages per kind of mismatch; the rest are counted. */
 const MESSAGES = 5;
+
+/**
+ * What KiCad reads from a board's project file, `unrouted.kicad_pro` next to it, and writes into its DSN: the hole
+ * clearance in units, and the net classes as `Board.defaults` and `Board.classes` hold them. A `.kicad_pcb` has
+ * neither, so the export writes KiCad's defaults instead.
+ */
+interface Project {
+  readonly holeClearance: number;
+  readonly defaults: Pick<Board['defaults'], 'width' | 'clearance'>;
+  readonly classes: readonly (readonly [string, number, number, string])[];
+}
+
+function readProject(root: string, pcbPath: string, layerCount: number): Project | undefined {
+  const path = join(dirname(pcbPath), 'unrouted.kicad_pro');
+  if (!existsSync(path)) return undefined;
+  const project: unknown = JSON.parse(openCorpusFile([root], path));
+  const units = (mm: number): number => umToUnits(mm * 1000);
+  const classes = listAt(objectAt(project, 'net_settings'), 'classes').map((entry) => {
+    const name = stringAt(entry, 'name');
+    const via = viaPadstackName(layerCount, units(numberAt(entry, 'via_diameter')), units(numberAt(entry, 'via_drill')));
+    return [name === 'Default' ? 'kicad_default' : name, units(numberAt(entry, 'track_width')), units(numberAt(entry, 'clearance')), via] as const;
+  });
+  const fallback = classes.find(([name]) => name === 'kicad_default');
+  return {
+    holeClearance: units(numberAt(objectAt(objectAt(objectAt(project, 'board'), 'design_settings'), 'rules'), 'min_hole_clearance')),
+    defaults: { width: fallback?.[1] ?? NaN, clearance: fallback?.[2] ?? NaN },
+    classes,
+  };
+}
 
 /**
  * Exports one `.kicad_pcb` and compares the board that `loadBoard` reads from our DSN with the one it reads from
@@ -48,7 +86,8 @@ const MESSAGES = 5;
  */
 export function run({ dsnPath, args }: BoardJob): KicadExportResult {
   const root = String(args['root']);
-  const parsed = parseKicadPcb(openCorpusFile([root], String(args['pcbPath'])));
+  const pcbPath = String(args['pcbPath']);
+  const parsed = parseKicadPcb(openCorpusFile([root], pcbPath));
   const exported = parsed.pcb === undefined ? undefined : exportKicadPcb(parsed.pcb);
   const diagnostics = [...parsed.diagnostics, ...(exported?.diagnostics ?? [])];
   const warnings: Record<string, number> = {};
@@ -59,10 +98,11 @@ export function run({ dsnPath, args }: BoardJob): KicadExportResult {
   const ours = loadBoard(writeDsn(exported.document)).board;
   const reference = loadBoard(openCorpusFile([root], dsnPath)).board;
   const curved = new Set(parsed.pcb.footprints.flatMap((footprint) => footprintPads(footprint).pins.filter((pin) => pin.curved).map(({ name }) => `${footprint.ref}\u0000${name}`)));
-  const compare = new Comparison(ours, reference, (pad) => curved.has(`${pad.ref}\u0000${pad.pin}`));
+  const project = readProject(root, pcbPath, ours.layers.length);
+  const enlargement = Number.parseInt(reference.host.version ?? '0', 10) >= 10 ? (project?.holeClearance ?? HOLE_ENLARGEMENT) : 0;
+  const compare = new Comparison(ours, reference, (pad) => curved.has(`${pad.ref}\u0000${pad.pin}`), enlargement, project);
   compare.all(warnings['kicad-outline-missing'] !== undefined);
 
-  const enlargement = Number.parseInt(reference.host.version ?? '0', 10) >= 10 ? HOLE_ENLARGEMENT : 0;
   const ourRules: RuleOptions = enlargement === 0 ? {} : { holeClearance: (ours.defaults.clearance + enlargement) / 10 };
   const ourReport = verifyBoard(ours, EMPTY_WIRING, ourRules);
   const referenceReport = verifyBoard(reference, EMPTY_WIRING);
@@ -210,6 +250,9 @@ class Comparison {
     private readonly ours: Board,
     private readonly reference: Board,
     private readonly isCurved: (pad: Pad) => boolean,
+    /** How much larger the reference writes the radius of an unplated hole. */
+    private readonly enlargement: number,
+    private readonly project: Project | undefined,
   ) {}
 
   mismatch(kind: string, message: string): void {
@@ -244,9 +287,16 @@ class Comparison {
     const { ours, reference } = this;
     const layers = (board: Board): string => JSON.stringify(board.layers.map(({ name, type, routable }) => [name, type, routable]));
     if (layers(ours) !== layers(reference)) this.mismatch('layers', `${layers(ours)}, the reference has ${layers(reference)}`);
-    const classes = (board: Board): string =>
-      JSON.stringify({ defaults: board.defaults, classes: board.classes.map(({ name, width, clearance, via }) => [name, width, clearance, board.vias[via]?.name]) });
-    if (classes(ours) !== classes(reference)) this.mismatch('rules', `${classes(ours)}, the reference has ${classes(reference)}`);
+    const classesOf = (board: Board): (readonly unknown[])[] => board.classes.map(({ name, width, clearance, via }) => [name, width, clearance, board.vias[via]?.name]);
+    const classes = (board: Board): string => JSON.stringify({ defaults: board.defaults, classes: classesOf(board) });
+    // The reference has the net classes of the project file, in an order of its own; the export cannot read them.
+    const unordered = (defaults: object, list: readonly (readonly unknown[])[]): string => JSON.stringify({ defaults, classes: list.map((entry) => JSON.stringify(entry)).sort() });
+    if (classes(ours) !== classes(reference)) {
+      const { project } = this;
+      const fromProject = project !== undefined && unordered({ ...ours.defaults, ...project.defaults }, project.classes) === unordered(reference.defaults, classesOf(reference));
+      if (fromProject) this.count(PROJECT_RULES);
+      else this.mismatch('rules', `${classes(ours)}, the reference has ${classes(reference)}`);
+    }
     const used = (board: Board): string[] => {
       const copper = new Set([...board.wiring.wires, ...board.wiring.vias].flatMap(({ net }) => (net === null ? [] : [net])));
       return board.nets.filter(({ id, pads }) => pads.length > 0 || copper.has(id)).map(({ name }) => name).sort();
@@ -323,8 +373,7 @@ class Comparison {
 
   /** Same centres; the reference's radius is ours plus the enlargement of KiCad 10 (B12). */
   private holes(slotHoles: ReadonlySet<number>): void {
-    const { ours, reference } = this;
-    const enlargement = Number.parseInt(reference.host.version ?? '0', 10) >= 10 ? HOLE_ENLARGEMENT : 0;
+    const { ours, reference, enlargement } = this;
     const centre = (shape: Shape): Point => (shape.skeleton.kind === 'point' ? shape.skeleton.at : { x: NaN, y: NaN });
     const unmatched = new Set(reference.holes.map((_, index) => index));
     ours.holes.forEach(({ shape }, index) => {

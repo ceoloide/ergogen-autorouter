@@ -21,10 +21,10 @@ const USAGE = `usage:
   ergogen-autorouter bench calibrate [--write-ledger] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench access [--set <name>] --pcbench-dir <dir>
   ergogen-autorouter bench route --set <name> --pcbench-dir <dir> [<bench route flags>]
-  ergogen-autorouter bench route (--ergogen-set required|secondary|all | --board <id> ...) --ergogen-bench-dir <dir> [<bench route flags>]
-  ergogen-autorouter bench kicad-export (--ergogen-set required|secondary|all | --board <id> ...) --ergogen-bench-dir <dir>
+  ergogen-autorouter bench route (--ergogen-set required|secondary|harvest|split|gated|all | --board <id> ...) --ergogen-bench-dir <dir> [<bench route flags>]
+  ergogen-autorouter bench kicad-export (--ergogen-set required|secondary|harvest|split|gated|all | --board <id> ...) --ergogen-bench-dir <dir>
                                        [--variant committed|kicad10|both]
-  ergogen-autorouter bench kicad-roundtrip (--ergogen-set required|secondary|all | --board <id> ...) --ergogen-bench-dir <dir>
+  ergogen-autorouter bench kicad-roundtrip (--ergogen-set required|secondary|harvest|split|gated|all | --board <id> ...) --ergogen-bench-dir <dir>
                                           [<bench kicad-roundtrip flags>]
 bench flags:
   --pcbench-dir <dir> (env PCBENCH_DIR)  --ergogen-bench-dir <dir> (env ERGOGEN_BENCH_DIR)

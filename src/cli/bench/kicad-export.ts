@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { type FlagValues, UsageError, textFlag } from '../args.js';
 import type { BenchCommand } from './command.js';
-import type { KicadExportResult } from './jobs/kicad-export.js';
+import { type KicadExportResult, PROJECT_RULES } from './jobs/kicad-export.js';
 import { selectErgogenBoards } from './route.js';
 import { type BoardJob, type BoardOutcome, runJobs } from './runner.js';
 
@@ -52,6 +52,7 @@ export const kicadExportCommand: BenchCommand = {
     const lines = records.flatMap(({ board, variant: name, passed: ok, problems, result }) => [
       `${ok ? 'PASSED' : 'FAILED'} ${board} (${name})${ok ? '' : `: ${problems[0] ?? ''}`}`,
       ...problems.slice(1).map((problem) => `  ${problem}`),
+      ...(result?.compared[PROJECT_RULES] === undefined ? [] : ['  rules: the reference has the net classes of unrouted.kicad_pro, which the .kicad_pcb does not hold']),
       ...(result?.unrouted === undefined ? [] : [`  unrouted: ${result.unrouted.ours}, the reference ${result.unrouted.reference}`]),
       ...(result?.preExisting === undefined
         ? []
