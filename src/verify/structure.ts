@@ -1,4 +1,4 @@
-import { contains, intersects } from '../geom/distance.js';
+import { intersects } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
 import { circle } from '../geom/shapes.js';
 import { type Board, type LayerId, type NetId, type Via, type Wire, type Wiring, canLandIn } from '../model/board.js';

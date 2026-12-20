@@ -8,6 +8,7 @@ import { KICAD_DEFAULT_RULES, kicadPcbToDsn } from '../../../src/kicad/export.js
 import { applySesToKicadPcb } from '../../../src/kicad/import.js';
 import { parseKicadPcb } from '../../../src/kicad/parse.js';
 import type { Board } from '../../../src/model/board.js';
+import { loadBoard } from '../../../src/model/load.js';
 import { boundaryOf, distanceTo, errorCodes, exported, footprint, kicadBoard, warningCodes } from './helpers.js';
 
 const outline = (x = 30, y = 20): string => `(gr_rect (start 0 0) (end ${x} ${y}) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))`;
@@ -110,19 +111,40 @@ describe('exportKicadPcb: copper graphics and texts', () => {
     ]);
   });
 
-  it("keeps a text's box out, as KiCad 10 measures the text, mirrored or not", () => {
-    // KiCad 10.0.9 gives these texts the boxes from (115.997, 96.279) and (116.007, 96.279) to their positions' x and y 101.501.
+  it("keeps a text's box out, as KiCad 10 draws the text, mirrored or not, and no more than its characters' advances", () => {
+    // KiCad 10.0.9 draws the copper of these texts from (116.5355, 96.7109) and (116.5455, 96.7109) to (126.9069, 101.4258)
+    // and (126.9169, 101.4258): the texts of split-chocofi.
     const text = (layer: string, x: string, justify: string): string =>
       `(gr_text "chocofi\\n@pashutk" (at ${x} 98.89 0) (layer "${layer}") (effects (font (size 1.5 1.5) (thickness 0.3)) (justify ${justify})))`;
     const { board } = exported(kicadBoard(`${outline(150, 120)} ${text('F.Cu', '127.24', 'right')} ${text('B.Cu', '127.25', 'left mirror')}`));
-    expectWithin(keptOut(board, 'F.Cu'), box(115.997142, 96.278542, 127.24, 101.501458));
-    expectWithin(keptOut(board, 'B.Cu'), box(116.007142, 96.278542, 127.25, 101.501458));
+    expectWithin(keptOut(board, 'F.Cu'), box(116.5355, 96.7109, 126.9069, 101.4258));
+    expectWithin(keptOut(board, 'B.Cu'), box(116.5455, 96.7109, 126.9169, 101.4258));
+    // The advances of "@pashutk" and the margins of the ink reach 11.22 mm to the left, then the clearance.
+    for (const layer of ['F.Cu', 'B.Cu']) expect(distanceTo(mm(115.6, 98.89), keptOut(board, layer))).toBeGreaterThan(0);
+  });
+
+  it('keeps out no centre of a pad beside a text that the copper of the text does not reach', () => {
+    // As SW15 of split-chocofi: the pad's centre is 4.35 mm left of the copper of the text.
+    const pad = footprint('SW15', '112.185 96.15', '(pad "2" smd circle (at 0 0) (size 2.6 2.6) (layers "F.Cu") (net "A"))');
+    const other = footprint('SW16', '140 110', '(pad "2" smd circle (at 0 0) (size 2.6 2.6) (layers "F.Cu") (net "A"))');
+    const text = '(gr_text "chocofi\\n@pashutk" (at 127.24 98.89 0) (layer "F.Cu") (effects (font (size 1.5 1.5) (thickness 0.3)) (justify right)))';
+    const { dsn } = exported(kicadBoard(`${outline(150, 120)} ${pad} ${other} ${text}`));
+    expect(loadBoard(dsn).diagnostics.map(({ code }) => code)).not.toContain('rule-area-not-enforced');
   });
 
   it('keeps out a line of the widest character of the font, as KiCad 10 measures it', () => {
     // KiCad 10.0.9: 13.4333 by 1.521 mm, from the position to the right, centred on it.
     const { board } = exported(kicadBoard(`${outline()} (gr_text "mmmmmmmmmm" (at 3 10 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.1)) (justify left)))`));
     expectWithin(keptOut(board, 'F.Cu'), box(3, 10 - 1.521 / 2, 3 + 13.4333, 10 + 1.521 / 2));
+  });
+
+  it('keeps out a text without a stroke width, or with one of 0, by the stroke KiCad 10 draws for it', () => {
+    const text = (y: number, font: string): string => `(gr_text "_" (at 10 ${y} 0) (layer "F.Cu") (effects (font (size 2 2)${font}) (justify left)))`;
+    const { board } = exported(kicadBoard(`${outline()} ${text(5, ' (bold yes)')} ${text(15, ' (thickness 0) (bold yes)')} ${text(25, ' (thickness 0)')}`));
+    // The extents of their copper in KiCad 10.0.9, which strokes them a fifth of the font width wide if bold, an eighth if not.
+    expectWithin(keptOut(board, 'F.Cu'), box(10.0632, 5.8949, 11.987, 6.2949));
+    expectWithin(keptOut(board, 'F.Cu'), box(10.0632, 15.8949, 11.987, 16.2949));
+    expectWithin(keptOut(board, 'F.Cu'), box(10.0396, 25.9777, 11.8133, 26.2277));
   });
 
   it('keeps out a text with an overbar, and the box of copper around a knockout text, as KiCad 10 draws them', () => {
@@ -166,6 +188,18 @@ describe('exportKicadPcb: copper graphics and texts', () => {
     const textBox = '(gr_text_box "note" (start 3 3) (end 9 6) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15))))';
     expect(warningCodes(kicadBoard(`${outline()} ${graphic} ${textBox}`))).toEqual(['kicad-copper-item-unsupported', 'kicad-copper-graphic-net']);
     expect(keptOut(exported(kicadBoard(`${outline()} ${graphic}`)).board, 'F.Cu').length).toBeGreaterThan(0);
+  });
+
+  it('warns of a copper text whose width it cannot bound: with a text variable, a tab or a character other than printable ASCII', () => {
+    const text = (content: string): string => `(gr_text "${content}" (at 15 10 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15))))`;
+    expect(warningCodes(kicadBoard(`${outline()} ${text('REV ~{A}')}`))).toEqual([]);
+    for (const content of ['${REVISION}', 'a\tb', '日本', 'µA']) {
+      expect(warningCodes(kicadBoard(`${outline()} ${text(content)}`))).toEqual(['kicad-copper-text-unmeasured']);
+    }
+    // Such a text is still kept out: a character not measured takes more room than any that is.
+    const { board } = exported(kicadBoard(`${outline()} (gr_text "日本" (at 5 10 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.1)) (justify left)))`));
+    // KiCad 10.0.9 draws its copper from (5.111, 9.265) to (7.925, 10.507).
+    expectWithin(keptOut(board, 'F.Cu'), box(5.111, 9.265, 7.925, 10.507));
   });
 
   it('reports a graphic on a copper layer that the board does not have', () => {

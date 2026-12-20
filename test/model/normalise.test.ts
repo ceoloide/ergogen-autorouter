@@ -116,6 +116,21 @@ describe('a rule area over the centre of a connected pad on its layer', () => {
   it('is enforced beside the centre, on another layer, over unconnected pads, around a pad in its window, and over no pad', () => {
     expect(buildClean(fixture('rule-area-kept')).ruleAreas.map(({ enforced }) => enforced)).toEqual([true, true, true, true, true]);
   });
+
+  it('is not enforced over the only pad of a net that an input via also needs connected, and is over a pad alone', () => {
+    const text = (wiring: string): string =>
+      dsn({
+        structure: '(keepout "" (polygon F 0  400 400  600 400  600 600  400 600  400 400))',
+        placement: '(component I (place A 0 0 front 0))',
+        library: '(image I (pin P 1 500 500)) (padstack P (shape (circle F 200)) (attach off))',
+        network: '(net N (pins A-1))',
+        wiring,
+      });
+    const withVia = build(text('(via V 2000 2000 (net N))'));
+    expect(withVia.board.ruleAreas.map(({ enforced }) => enforced)).toEqual([false]);
+    expect(summary(withVia.diagnostics)).toEqual(['warning rule-area-not-enforced pcb/structure/keepout 0 "1" "A"']);
+    expect(buildClean(text('')).ruleAreas.map(({ enforced }) => enforced)).toEqual([true]);
+  });
 });
 
 describe('the outline', () => {

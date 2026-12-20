@@ -34,13 +34,33 @@ describe('exportKicadPcb: unplated pads (B18)', () => {
     const { board: built } = exported(
       board(`${npth('oval', '2.6 1.9', '1.9')} ${npth('rect', '1.9 1.9', '1.9')} ${npth('circle', '5.1 5.1', '4.3')}`),
     );
-    expect(built.holes).toEqual([]);
     expect(built.pads.map(({ pin, net, smd, copper }) => ({ pin, net, smd, layers: copper.map(({ layer }) => layer) }))).toEqual([
       { pin: '', net: null, smd: false, layers: [0, 1] },
       { pin: '@1', net: null, smd: false, layers: [0, 1] },
       { pin: '@2', net: null, smd: false, layers: [0, 1] },
     ]);
     expect(built.nets).toEqual([]);
+    // Their drills are concentric: one hole, the largest.
+    expect(holeRadii(built.holes)).toEqual([21_500]);
+  });
+
+  it('drills the hole of an unplated pad whose copper reaches beyond its drill through every layer, as KiCad 10 does', () => {
+    // The pads "T1" and "T2" of github-samoklava.
+    const { board: built, dsn } = exported(board(npth('circle', '1 1', '0.9')));
+    expect(built.pads.map(({ net, copper }) => ({ net, radii: copper.map(({ shape }) => shape.radius) }))).toEqual([{ net: null, radii: [5000, 5000] }]);
+    expect(built.holes).toEqual([{ shape: { skeleton: { kind: 'point', at: { x: 200_000, y: -200_000 } }, radius: 4500 }, exemptNet: null }]);
+    expect(dsn).toContain('(keepout "" (circle F.Cu 900 0 0))');
+    expect(dsn).toContain('(keepout "" (circle B.Cu 900 0 0))');
+  });
+
+  it('covers the slot of a rectangular unplated pad with circles, at the hole whatever the offset of the copper', () => {
+    const { board: built } = exported(board(npth('rect', '3.2 2', 'oval 2.8 1.5 (offset 0.5 0)')));
+    expect(padOf(built, 'H1', '').center).toEqual({ x: 200_000, y: -200_000 });
+    // The stadium of the slot: radius 0.75 mm around (20 ± 0.65, 20) mm, not moved by the offset.
+    const slot: Shape = { skeleton: { kind: 'segment', a: { x: 193_500, y: -200_000 }, b: { x: 206_500, y: -200_000 } }, radius: 7500 };
+    const circles = built.holes.map(({ shape }) => shape);
+    expect(circles.length).toBeGreaterThan(1);
+    for (const point of boundaryOf(slot)) expect(distanceTo(point, circles)).toBeLessThanOrEqual(1e-6);
   });
 
   it('covers a slot with circles that reach at most 5 µm beyond it', () => {
@@ -200,6 +220,12 @@ describe('exportKicadPcb: custom pad primitives', () => {
     const ring = primitives('(gr_circle (center 0 0) (end 1 0) (width 0.2) (fill no))');
     expect(ring.length).toBeGreaterThan(8);
     for (const { x, y } of ends(ring)) expect(Math.abs(Math.hypot(x - center.x, y - center.y) - 10_000)).toBeLessThanOrEqual(1);
+  });
+
+  it('exports no copper for a gr_circle of no radius and no stroke, filled or not', () => {
+    expect(primitives('(gr_circle (center 0.5 0) (end 0.5 0) (width 0) (fill no))')).toEqual([]);
+    expect(primitives('(gr_circle (center 0.5 0) (end 0.5 0) (width 0) (fill yes))')).toEqual([]);
+    expect(primitives('(gr_circle (center 0.5 0) (end 0.5 0) (width 0.2) (fill no))')).toEqual([{ skeleton: { kind: 'point', at: { x: 205_000, y: -200_000 } }, radius: 1000 }]);
   });
 
   it('exports a gr_rect filled with its stroke, or outlined by its stroke alone', () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { pointSkeletonDistance } from '../../../src/geom/distance.js';
 import type { Point } from '../../../src/geom/point.js';
-import { boardOutline, flattenArc } from '../../../src/kicad/outline.js';
+import { boardOutline, circlePoints, flattenArc } from '../../../src/kicad/outline.js';
 import { parseKicadPcb } from '../../../src/kicad/parse.js';
 import { errorCodes, exported, footprint, kicadBoard, warningCodes } from './helpers.js';
 
@@ -196,6 +196,13 @@ describe('boardOutline', () => {
     expect(messages(`(gr_poly (pts (xy 0 0) (xy 10 0) (xy 20 0)) ${edge} (fill none))`)).toEqual([
       'kicad-outline-unsupported: gr_poly: it encloses no area',
     ]);
+  });
+
+  it('reports kicad-outline-unsupported for a circle of no radius, and has no point that is not a number', () => {
+    expect(messages(`${rect(0, 0, 10, 10)} (gr_circle (center 5 5) (end 5 5) ${edge} (fill none))`)).toEqual([
+      'kicad-outline-unsupported: gr_circle: it encloses no area',
+    ]);
+    expect(circlePoints({ x: 5, y: 5 }, { x: 5, y: 5 }, 10)).toEqual([{ x: 5, y: 5 }]);
   });
 
   it('reports kicad-outline-open for an open end and for three ends that meet', () => {

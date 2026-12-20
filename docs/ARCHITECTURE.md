@@ -180,8 +180,8 @@ Evidence for the first two rows: on 116 of 133 boards the count of named-layer k
 | Rule | Why | Parity boards affected |
 |---|---|---|
 | A net-less pad whose copper intersects copper of exactly one net belongs to that net | Overlapping copper is one conductor | 169 pads on 19 boards |
-| A hole or cutout that intersects the pad copper of exactly one net does not obstruct that net | It is that pad's own drill or slot | 63 holes on 10 boards; cutouts on 3 |
-| A rule area that contains the centre of a connected pad on its layer is not enforced on that layer | The pad cannot be reached otherwise | 8 of 222 rule areas, on 6 boards |
+| A hole or cutout that intersects the pad copper of exactly one net, and lies in it (a hole with its centre in that copper, a cutout with all its corners), does not obstruct that net | It is that pad's own drill or slot. KiCad writes an unplated hole wider than its drill by the clearance, so a hole beside a pad can meet the pad without being its drill | 63 holes on 10 boards; cutouts on 3 |
+| A rule area that contains the centre of a connected pad (a pad of a net with at least two pads and input vias together) on its layer is not enforced on that layer | The pad cannot be reached otherwise | 8 of 222 rule areas, on 6 boards |
 | The outline is enforced only if every connected pad centre lies inside it | Otherwise the outline is not the routing limit | 2 boards |
 
 On Corney none of the four triggers.
@@ -361,7 +361,7 @@ Prototype census of all 143,038 terminals on the 996 parity boards:
 **Shape.** One internal function, `verifyBoard(board, wiring, rules)`. Two public wrappers feed it: `verifySes(dsn, ses)` takes router output, and `verifyDsn(dsn)` takes a DSN's own `(wiring …)`, including vias. The second is how PCBench's routed references and partially routed inputs are checked.
 
 **Checks.**
-1. **Connectivity.** Union-find per net over pads, wires, vias and planes. Two same-net items are connected when their copper intersects on a shared layer; an item joins its plane the same way. Unrouted connections is the sum over nets of (components that contain a pin − 1).
+1. **Connectivity.** Union-find per net over pads, wires, vias and planes. Two same-net items are connected when their copper intersects on a shared layer; an item joins its plane the same way. Unrouted connections is the sum over nets of (components that contain a pin or an input via − 1).
 2. **Clearance and shorts.** Every different-net copper pair on a shared layer with gap below `required(a, b)`. A gap of zero or less is a short.
 3. **Edge, hole and rule area.** Wires and vias against the enforced outline and cutouts, holes, and enforced rule areas, after the §3.2 normalisations.
 4. **Router output structure.** Applied to router items only:
@@ -504,10 +504,10 @@ rules = mergeRuleOptions(KICAD_DEFAULT_RULES, kicadDruToRuleOptions(druText).opt
 ```
 
 - **Versions.** `(version …)` from `20240108` (KiCad 8) to `20260206` (KiCad 10) is read; older is `kicad-version-unsupported`, below `20260206` adds one `kicad-legacy-version` warning, newer one `kicad-version-untested` warning. Both net dialects are read, by code through a net table and by name. KiCad 10.0.9 is the only verified consumer.
-- **Export.** One class `kicad_default` with KiCad's project-less defaults (200 / 200 µm, `smd_smd` 50 µm, via 0.6 / 0.3 mm). Edge.Cuts loops nest into boundary rings and `signal` keepout cutouts; no Edge.Cuts gives no boundary and a `kicad-outline-missing` warning. Unplated holes keep their drill size, since `KICAD_DEFAULT_RULES.holeClearance` supplies KiCad's enlargement. An unplated pad with copper beyond its hole is a net-less pin. A connected group of tracks and vias that touches pads of exactly one net takes that net, as KiCad 10 does on load, with one `kicad-track-net-from-pad` warning (decision D12 of the M7 plan). Net zones are planes, rule areas keepouts or via keepouts, up to 4 copper layers. Every other construct is an error diagnostic, never dropped.
+- **Export.** One class `kicad_default` with KiCad's project-less defaults (200 / 200 µm, `smd_smd` 50 µm, via 0.6 / 0.3 mm). Edge.Cuts loops nest into boundary rings and `signal` keepout cutouts; no Edge.Cuts gives no boundary and a `kicad-outline-missing` warning. Unplated holes keep their drill size, since `KICAD_DEFAULT_RULES.holeClearance` supplies KiCad's enlargement. An unplated pad with copper beyond its hole is a net-less pin, and its drill an unplated hole of the drill's size through every layer, as KiCad 10 drills it. A connected group of tracks and vias that touches pads of exactly one net takes that net, as KiCad 10 does on load, with one `kicad-track-net-from-pad` warning (decision D12 of the M7 plan). Net zones are planes, rule areas keepouts or via keepouts, up to 4 copper layers. Every other construct is an error diagnostic, never dropped.
 - **Import.** Append-only: the output is the input with one block of `(segment …)` and `(via …)` inserted before the root's closing parenthesis, in the file's net dialect, without `uuid`. The SES's protected items must equal the board's wiring as multisets of two-point segments and vias, else `ses-not-for-board`. Zones are not refilled.
 - **Design rules.** `.kicad_dru` rules lower globally through one table, largest `min` per target: `clearance` → `minimums.clearance`, `track_width` → `minimums.width`, `via_diameter` → `minimums.viaDiameter`, `hole_size` of vias → `minimums.viaDrill`, `edge_clearance` → `edgeClearance`, `hole_clearance` of unplated holes → `holeClearance`. Every constraint gets an outcome; `partial` and `not-enforced` each add a `dru-not-enforced` warning.
-- **Not enforced.** Clearance to the hole of a pad that has copper, plated or not: the model holds no pad drill (§3.5). KiCad DRC checks it.
+- **Not enforced.** Clearance to the hole of a plated pad: the model holds no pad drill (§3.5). KiCad DRC checks it. The drill of an unplated pad, with copper or not, is a hole, so `holeClearance` holds for it.
 
 ### 3.7 PCBench classification
 
