@@ -76,7 +76,8 @@ describe('netConnectivity', () => {
 
   it('does not connect touching copper of different nets', () => {
     expect(summary(load('nets'))).toEqual({
-      A: [['leftA wire0', 'rightA wire2', 'via0'], 1],
+      // The input via is apart from the pads of its net, and must be joined to them as well.
+      A: [['leftA wire0', 'rightA wire2', 'via0'], 2],
       B: [['leftB rightB wire1 wire4'], 0],
       C: [['top wire3', 'bottom wire5'], 1],
     });

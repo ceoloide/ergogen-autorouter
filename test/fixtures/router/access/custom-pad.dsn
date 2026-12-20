@@ -1,0 +1,38 @@
+(pcb custom-pad.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  20000 0  20000 -12000  0 -12000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Custom (place U1 5000 -6000 front 0))
+    (component Round (place U2 16000 -6000 front 0))
+  )
+  (library
+    (image Custom
+      (pin Cust[F.Cu]Pad_700.000000x1500.000000_3200.000000x2500.000000_15_um_0123456789ABCDEF 1 0 0)
+    )
+    (image Round
+      (pin Round 1 0 0)
+    )
+    (padstack Cust[F.Cu]Pad_700.000000x1500.000000_3200.000000x2500.000000_15_um_0123456789ABCDEF
+      (shape (polygon F.Cu 0  2850 1200  2835.36 1235.36  2800 1250  400 1250  364.645 1235.36
+            -350 750  -350 -750  364.645 -1235.36  400 -1250  2300 -1250
+            2331.24 -1239.04  2831.24 -839.043  2849.69 -805.522  2850 -800
+            2850 1200))
+      (attach off)
+    )
+    (padstack Round (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins U1-1 U2-1))
+  )
+  (wiring
+  )
+)

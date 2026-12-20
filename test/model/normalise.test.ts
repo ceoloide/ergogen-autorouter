@@ -65,11 +65,12 @@ describe('a net-less pad on copper of exactly one net', () => {
   });
 });
 
-describe('a hole or cutout on pad copper of exactly one net', () => {
+describe('a hole or cutout in pad copper of exactly one net', () => {
   const { board, diagnostics } = build(fixture('opening-exempt'));
 
   it('does not obstruct that net', () => {
-    // Two pads of one net, a drill inside a pad, an adopted pad, and a pad beside a net-less one.
+    // Holes centred in one of two pads of a net, at a pad centre, in an adopted pad, and in a pad that a net-less one
+    // touches. Cutouts with every corner in a pad.
     expect(exemptNets(board)).toEqual({ holes: ['A', 'B', 'C', 'D'], cutouts: ['E', 'B'] });
   });
 
@@ -81,10 +82,14 @@ describe('a hole or cutout on pad copper of exactly one net', () => {
   });
 
   it('obstructs every net if it meets pads of two nets, only a net-less pad, or none; its window is not part of it', () => {
-    expect(exemptNets(buildClean(fixture('opening-obstructs')))).toEqual({
-      holes: ['none', 'none', 'none'],
-      cutouts: ['none', 'none', 'none'],
-    });
+    const { holes, cutouts } = exemptNets(buildClean(fixture('opening-obstructs')));
+    expect({ holes: holes.slice(0, 3), cutouts: cutouts.slice(0, 3) }).toEqual({ holes: ['none', 'none', 'none'], cutouts: ['none', 'none', 'none'] });
+  });
+
+  it('obstructs every net if it only meets pads of one net: a hole centred between them, a cutout over the edge of one', () => {
+    // As KiCad writes the hole beside the pads of a key switch: wider than the drill by the clearance.
+    const { holes, cutouts } = exemptNets(buildClean(fixture('opening-obstructs')));
+    expect({ hole: holes[3], cutout: cutouts[3] }).toEqual({ hole: 'none', cutout: 'none' });
   });
 });
 

@@ -1,4 +1,5 @@
 import type { Dec } from '../dsn/document.js';
+import { contains } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
 import type { Shape } from '../geom/shapes.js';
 import type { Side } from '../geom/transform.js';
@@ -64,8 +65,23 @@ export interface Pad {
   readonly center: Point;
   /** Whether the copper is on exactly one layer. */
   readonly smd: boolean;
-  readonly copper: readonly { readonly layer: LayerId; readonly shape: Shape }[];
+  readonly copper: readonly PadCopper[];
 }
+
+export interface PadCopper {
+  readonly layer: LayerId;
+  readonly shape: Shape;
+  /**
+   * Where a wire may end in `shape`, if not anywhere: the anchor of a KiCad custom pad. The DSN has the convex hull of
+   * such a pad, which also covers what lies between its anchor and its other shapes. It need not lie in `shape`, so a
+   * wire may end only in both (`canLandIn`).
+   */
+  readonly landing?: Shape;
+}
+
+/** Whether a wire may end at p in a piece of copper: in its shape, and in its landing if it has one. */
+export const canLandIn = ({ shape, landing }: Pick<PadCopper, 'shape' | 'landing'>, p: Point): boolean =>
+  contains(shape, p) && (landing === undefined || contains(landing, p));
 
 export interface Wire {
   readonly net: NetId | null;
@@ -152,6 +168,13 @@ export interface NetComponent {
   readonly routedWires: readonly number[];
   readonly routedVias: readonly number[];
 }
+
+/**
+ * Whether routing must join the component to the rest of its net: it has a pad, or a via of the input wiring, which is
+ * there to be connected. Input wires alone are not enough: on a routed board, they can be pieces that a plane joined,
+ * where the DSN no longer has the plane.
+ */
+export const needsConnection = ({ pads, inputVias }: NetComponent): boolean => pads.length > 0 || inputVias.length > 0;
 
 export interface NetConnectivity {
   readonly net: NetId;

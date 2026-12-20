@@ -318,7 +318,8 @@ describe('random routed trees with dead ends', () => {
         items.push(...added);
       };
       for (const pad of pads.slice(1)) add(walk(random, pad, pick()));
-      expect(verifyBoard(board, wiring(items)).unrouted).toBe(1);
+      // Net B, and the input wiring of net A, which its via makes a part to join, are left.
+      expect(verifyBoard(board, wiring(items)).unrouted).toBe(2);
       for (let stubs = random(6); stubs > 0; stubs--) add(walk(random, pick(), undefined));
       // The order and the directions of the wires do not matter.
       const shuffled = items
@@ -330,7 +331,7 @@ describe('random routed trees with dead ends', () => {
 
       const cleaned = clean(routed);
       const report = verifyBoard(board, cleaned);
-      expect(report.unrouted).toBe(1);
+      expect(report.unrouted).toBe(2);
       expect(report.routerIntroduced.filter(({ kind }) => kind === 'dangling')).toEqual([]);
       expect(cleaned.wires.every(({ width, origin }) => width === 2000 && origin === 'router')).toBe(true);
       if (lengthOf(cleaned) < lengthOf(routed) - 1) shortened++;

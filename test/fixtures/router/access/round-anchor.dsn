@@ -1,0 +1,42 @@
+(pcb round-anchor.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  20000 0  20000 -12000  0 -12000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Custom (place U1 5000 -6000 front 0))
+    (component Round (place U2 16000 -6000 front 0))
+  )
+  (library
+    (image Custom
+      (pin Cust[F.Cu]Pad_1600.000000x1600.000000_1600.000000x1600.000000_33_um_8BEF8988D22B4670 1 0 0)
+    )
+    (image Round
+      (pin Round 1 0 0)
+    )
+    (padstack Cust[F.Cu]Pad_1600.000000x1600.000000_1600.000000x1600.000000_33_um_8BEF8988D22B4670
+      (shape (polygon F.Cu 0  796.148 78.414  765.552 232.228  705.537 377.117  618.408 507.515
+            507.515 618.408  377.117 705.537  232.228 765.552  78.414 796.148
+            -78.414 796.148  -232.228 765.552  -377.117 705.537  -507.515 618.408
+            -618.408 507.515  -705.537 377.117  -765.552 232.228  -796.148 78.414
+            -796.148 -78.414  -765.552 -232.228  -705.537 -377.117  -618.408 -507.515
+            -507.515 -618.408  -377.117 -705.537  -232.228 -765.552  -78.414 -796.148
+            78.414 -796.148  232.228 -765.552  377.117 -705.537  507.515 -618.408
+            618.408 -507.515  705.537 -377.117  765.552 -232.228  796.148 -78.414))
+      (attach off)
+    )
+    (padstack Round (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins U1-1 U2-1))
+  )
+  (wiring
+  )
+)

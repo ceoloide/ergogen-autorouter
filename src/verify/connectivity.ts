@@ -1,7 +1,7 @@
 import { intersects } from '../geom/distance.js';
 import { type Shape, bbox, capsule, circle } from '../geom/shapes.js';
 import { EPS } from '../geom/units.js';
-import type { Board, LayerId, NetComponent, NetConnectivity, NetId, Wiring } from '../model/board.js';
+import { type Board, type LayerId, type NetComponent, type NetConnectivity, type NetId, type Wiring, needsConnection } from '../model/board.js';
 
 /** A pad, plane, wire or via. All of its copper is connected, also across layers: a via joins those of its padstack. */
 interface Item {
@@ -29,7 +29,8 @@ class Node {
 
 /**
  * The connected components of every net: one entry per net, in net order. Two items of a net are connected
- * iff their copper touches or overlaps on a layer. A component without a pad is listed but needs no routing.
+ * iff their copper touches or overlaps on a layer. A component that `needsConnection` does not hold is listed but
+ * needs no routing.
  * Throws `RangeError` if `routed` refers to a net or via padstack that the board does not have.
  */
 export function netConnectivity(board: Board, routed: Wiring): readonly NetConnectivity[] {
@@ -42,8 +43,7 @@ export function netConnectivity(board: Board, routed: Wiring): readonly NetConne
   }
   return itemsOfNet.map((items, net) => {
     const components = componentsOf(items);
-    const withPad = components.filter(({ pads }) => pads.length > 0).length;
-    return { net, components, unrouted: Math.max(0, withPad - 1) };
+    return { net, components, unrouted: Math.max(0, components.filter(needsConnection).length - 1) };
   });
 }
 

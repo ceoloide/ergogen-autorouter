@@ -43,15 +43,16 @@ const unroutedOf = (routed: Wiring): number[] => netConnectivity(board, routed).
 
 describe('a blind or buried via', () => {
   it('connects the layers of its padstack: blind vias and a buried via join F to B, without a violation', () => {
-    expect(unroutedOf({ wires: [], vias: [] })).toEqual([1, 1]);
-    expect(unroutedOf(STACKED)).toEqual([0, 1]);
+    // The input via of net A is apart from its pads, so it is one more connection to make.
+    expect(unroutedOf({ wires: [], vias: [] })).toEqual([2, 1]);
+    expect(unroutedOf(STACKED)).toEqual([1, 1]);
     expect(check(STACKED.wires, STACKED.vias)).toEqual([]);
   });
 
   it('connects no other layer', () => {
     // A blind via from the top cannot reach the pad on B, and a buried via cannot reach either pad.
-    expect(unroutedOf({ ...STACKED, vias: [via(BLIND_TOP, P1), via(BURIED, MIDDLE), via(BLIND_TOP, P2)] })).toEqual([1, 1]);
-    expect(unroutedOf({ ...STACKED, vias: [via(BURIED, P1), via(BURIED, MIDDLE), via(BLIND_BOTTOM, P2)] })).toEqual([1, 1]);
+    expect(unroutedOf({ ...STACKED, vias: [via(BLIND_TOP, P1), via(BURIED, MIDDLE), via(BLIND_TOP, P2)] })).toEqual([2, 1]);
+    expect(unroutedOf({ ...STACKED, vias: [via(BURIED, P1), via(BURIED, MIDDLE), via(BLIND_BOTTOM, P2)] })).toEqual([2, 1]);
   });
 
   it('keeps clear only of the copper on its layers: a wire of another net may pass under it', () => {
@@ -93,8 +94,9 @@ describe('a blind or buried via', () => {
 
 describe('from DSN to SES with blind and buried vias', () => {
   it('verifies the routing that the SES holds', () => {
+    // The last wire joins the input via of net A to P1.
     const complete: Wiring = {
-      wires: [...STACKED.wires, wire(F, [[20000, -150000], [280000, -150000]], C)],
+      wires: [...STACKED.wires, wire(F, [[20000, -150000], [280000, -150000]], C), wire(F, [[100000, -100000], P1])],
       vias: [...STACKED.vias, via(THROUGH, [280000, -150000], C)],
     };
     expect(verifySes(DSN, writeSes(board, complete))).toMatchObject({ unrouted: 0, routerIntroduced: [], preExisting: [] });

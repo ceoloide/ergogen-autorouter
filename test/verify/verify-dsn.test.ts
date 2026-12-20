@@ -33,7 +33,7 @@ describe('verifyDsn', () => {
     ['pads', 2],
     ['wires', 3],
     ['planes', 5],
-    ['nets', 2],
+    ['nets', 3],
   ])('sums the unrouted connections of %s.dsn', (name, unrouted) => {
     expect(verifyDsn(readFixture(`verify/connectivity/${name}.dsn`)).unrouted).toBe(unrouted);
   });
