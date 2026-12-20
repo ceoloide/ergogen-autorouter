@@ -1,6 +1,7 @@
 import type { Diagnostic } from '../dsn/diagnostics.js';
 import { contains, intersects } from '../geom/distance.js';
 import { type BBox, type Shape, bbox, capsule, circle } from '../geom/shapes.js';
+import type { Point } from '../geom/point.js';
 import { EPS } from '../geom/units.js';
 import type { Board, Cutout, Hole, LayerId, NetId, Pad } from './board.js';
 
@@ -107,15 +108,27 @@ function adoptNetlessPads(board: Board, warn: Warn): Board {
   };
 }
 
-/** A hole or cutout that meets the pad copper of exactly one net is the drill or slot of those pads. */
+/** The points that span a skeleton: its centre, the ends of its spine, or the corners of its region. */
+function spanOf({ skeleton }: Shape): readonly Point[] {
+  if (skeleton.kind === 'point') return [skeleton.at];
+  if (skeleton.kind === 'segment') return [skeleton.a, skeleton.b];
+  return skeleton.rings.flatMap(({ points }) => points);
+}
+
+/**
+ * A hole or cutout that meets the pad copper of exactly one net, and lies in it, is the drill or slot of those pads:
+ * a hole has its centre in the copper, a cutout all its corners. KiCad writes an unplated hole as a circle that is
+ * wider than the drill by the clearance, so the circle of a hole beside a pad can meet the pad without being its drill.
+ */
 function exemptOwnOpenings(board: Board, warn: Warn): Board {
   const copper = padCopper(board);
   const exempt = <T extends Hole | Cutout>(openings: readonly T[], what: string, path: string): T[] =>
     openings.map((opening, index) => {
       if (opening.exemptNet !== null) return opening;
-      const net = onlyNet(touching(copper, opening.shape).map((pad) => pad.net));
-      if (net === null) return opening;
-      warn(`${what}-exempt`, path, `${what} ${index} overlaps pads of ${nameOf(board, net)} and of no other net: it does not obstruct that net`);
+      const touched = touching(copper, opening.shape);
+      const net = onlyNet(touched.map((pad) => pad.net));
+      if (net === null || !spanOf(opening.shape).every((p) => touched.some((pad) => pad.net === net && contains(pad.shape, p)))) return opening;
+      warn(`${what}-exempt`, path, `${what} ${index} lies in pads of ${nameOf(board, net)} and meets no other net: it does not obstruct that net`);
       return { ...opening, exemptNet: net };
     });
   return {

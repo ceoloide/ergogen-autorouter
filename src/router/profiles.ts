@@ -78,19 +78,22 @@ export interface PairProfile {
   readonly viaOffsets: readonly number[];
 }
 
-/** The profiles of the active classes: those that have a net with at least two pads. */
+/**
+ * The profiles of the active classes: those that have an active net. A net is active if it has at least two pads and
+ * input vias together, as each of them needs connecting (`needsConnection`).
+ */
 export interface Profiles {
   readonly wire: readonly WireProfile[];
   readonly via: readonly ViaProfile[];
-  /** The id of the wire profile of the net; -1 for a net with fewer than two pads. */
+  /** The id of the wire profile of the net; -1 for a net that is not active. */
   wireOf(net: NetId): number;
-  /** The ids of the via profiles of the net, one for each via of its class, in that order; none for a net with fewer than two pads. */
+  /** The ids of the via profiles of the net, one for each via of its class, in that order; none for a net that is not active. */
   viasOf(net: NetId): readonly number[];
-  /** The id of the profile of the primary via of the net, the first of `viasOf`; -1 for a net with fewer than two pads. */
+  /** The id of the profile of the primary via of the net, the first of `viasOf`; -1 for a net that is not active. */
   viaOf(net: NetId): number;
   /** The smallest width + clearance of the wire profiles; that of the structure defaults if there is none. */
   readonly finest: number;
-  /** One for each differential pair whose nets both have at least two pads, in the order of `Rules.diffPairs`. */
+  /** One for each differential pair whose nets are both active, in the order of `Rules.diffPairs`. */
   readonly pairs: readonly PairProfile[];
   /** The pair of the net, as an index into `pairs`; -1 if it is in none. */
   pairOf(net: NetId): number;
@@ -128,9 +131,11 @@ export function buildProfiles(board: Board, rules: Rules): Profiles {
       .flatMap(({ positive, negative }) => [positive, negative]),
   );
   const groupOf = (net: NetId): string => (wider.has(net) ? `${creepageGroupOf(net)} pair ${net}` : creepageGroupOf(net));
+  const inputVias = board.nets.map(() => 0);
+  for (const { net } of board.wiring.vias) if (net !== null) inputVias[net] = (inputVias[net] ?? 0) + 1;
   const ids = board.nets.map(({ id: net, classId, pads }) => {
     const padstacks = board.classes[classId]?.vias ?? NONE;
-    if (pads.length < 2 || padstacks.length === 0) return { wire: -1, vias: NONE };
+    if (pads.length + (inputVias[net] ?? 0) < 2 || padstacks.length === 0) return { wire: -1, vias: NONE };
     const own: ClearanceItem = { kind: 'wire', net };
     const clearance = rules.required(own, own);
     const width = rules.wireWidth(net);

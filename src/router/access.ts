@@ -2,7 +2,7 @@ import { contains, gap, intersects, pointSkeletonDistance } from '../geom/distan
 import { type Point, cross, dot, sqDist } from '../geom/point.js';
 import { type Shape, type Skeleton, bbox, capsule, circle } from '../geom/shapes.js';
 import { EPS, GUARD, roundHalfEven, umToUnits } from '../geom/units.js';
-import type { Board, LayerId, NetId, Pad } from '../model/board.js';
+import { type Board, type LayerId, type NetId, type Pad, type PadCopper, canLandIn } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
 import { type Lattice, type Span, collectSpans, columnOf, firstNode, lastNode } from './lattice.js';
 import { padInPlane, planeContains } from './planes.js';
@@ -64,7 +64,7 @@ export interface Access {
    * as wide as the pad, which leaves room for the necks of the pads beside it. Long necks come after all others.
    */
   readonly entries: readonly EntrySegment[];
-  /** One per pad of a net with at least two pads, in the order of the pads. */
+  /** One per pad of an active net (`Profiles`), in the order of the pads. */
   readonly terminals: readonly { readonly pad: number; readonly kind: AccessKind }[];
   /** Whether a node at the column, on the layer of the plane, is in the plane. `plane` is an index into `Board.planes`. */
   inPlane(plane: number, column: number): boolean;
@@ -131,7 +131,9 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     const { center } = pad;
     const copper = copperOn(pad, layer);
     if (copper.length === 0) return 'none';
-    const inPad = (p: Point): boolean => copper.some((shape) => contains(shape, p));
+    // A wire may end only where the pad surely has copper, which `landing` tells for a KiCad custom pad.
+    const pieces = piecesOn(pad, layer);
+    const inPad = (p: Point): boolean => pieces.some((piece) => canLandIn(piece, p));
     const profile = profiles.wireOf(net);
     const isLegal = (column: number): boolean => wireLegal(maps, net, profile, layerSlot, column);
 
@@ -154,29 +156,35 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     const otherCopper = fixedCopper(board, net, layer).filter((piece) => intersects(circle(center, reach), piece.shape) && !isOwn(piece));
     const ends = nodesAround(lattice, center, reach).flatMap(({ column, at }): Pick<EntrySegment, 'column' | 'end' | 'endsIn'>[] => {
       if (isLegal(column)) return [{ column, end: at, endsIn: 'node' }];
-      return otherCopper.some(({ shape }) => contains(shape, at)) ? [{ column, end: at, endsIn: 'own-copper' }] : [];
+      return otherCopper.some((piece) => canLandIn(piece, at)) ? [{ column, end: at, endsIn: 'own-copper' }] : [];
     });
-    /** Adds the entry segments from the anchors that `anchorFor` gives for each end, and returns their widest width. */
+    /**
+     * Adds the entry segments from the anchors that `anchorFor` gives for each end, and returns their widest width. If
+     * one of the width of the class ends in a node, the narrower ones are left out: KiCad holds every track to a minimum
+     * width that the DSN does not carry, and which can be the width of the class, so a neck is only for a pad that needs one.
+     */
     const addEntries = (anchorKind: EntrySegment['anchorKind'], anchorFor: (end: Point) => Point | null): number => {
-      let widestEntry = 0;
-      for (const { column, end, endsIn } of ends) {
+      const found = ends.flatMap(({ column, end, endsIn }) => {
         const anchor = anchorFor(end);
-        if (anchor === null || sqDist(anchor, end) === 0) continue;
+        if (anchor === null || sqDist(anchor, end) === 0) return [];
         const width = widest(anchor, end);
-        if (width < minWidth) continue;
+        return width < minWidth ? [] : [{ column, end, endsIn, anchor, width }];
+      });
+      const needsNoNeck = found.some(({ width, endsIn }) => width === classWidth && endsIn === 'node');
+      for (const { column, end, endsIn, anchor, width } of found) {
+        if (width < classWidth && needsNoNeck) continue;
         entries.push({ id: entries.length, pad: pad.id, net, layer, anchor, anchorKind, column, end, width, endsIn });
         const padWidth = anchorKind === 'center' ? Math.max(minWidth, widthAt(copper, center)) : width;
         if (padWidth < width) entries.push({ id: entries.length, pad: pad.id, net, layer, anchor, anchorKind, column, end, width: padWidth, endsIn });
-        widestEntry = Math.max(widestEntry, width);
       }
-      return widestEntry;
+      return found.reduce((widestEntry, { width }) => Math.max(widestEntry, width), 0);
     };
     const firstEntry = entries.length;
     const necked = (kind: AccessKind): AccessKind =>
       entries.slice(firstEntry).some(({ end }) => planeContains(board, net, layer, end)) ? 'necked-to-plane' : kind;
     const fromCenter = inPad(center) ? addEntries('center', () => center) : 0;
     if (fromCenter > 0) return fromCenter === classWidth ? 'full-width-center' : necked('necked-center');
-    return addEntries('edge', (end) => edgeAnchor(copper, center, end)) > 0 ? necked('necked-edge') : 'none';
+    return addEntries('edge', (end) => edgeAnchor(pieces, center, end)) > 0 ? necked('necked-edge') : 'none';
   };
 
   const terminals = board.pads.flatMap((pad) => {
@@ -187,11 +195,12 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
   });
 
   /** Samples at most four nodes per track along each axis, keeping the widest segment to each. */
-  const addLongNecks = ({ id: pad, center }: Pad, net: NetId, layerSlot: number, layer: LayerId, copper: readonly Shape[]): void => {
+  const addLongNecks = (padItem: Pad, net: NetId, layerSlot: number, layer: LayerId, copper: readonly Shape[]): void => {
+    const { id: pad, center } = padItem;
     const profile = profiles.wireOf(net);
     const reach = longReachOf(rules, profiles, center, net, copper);
     const widest = necksAround(net, layerSlot, center, reach);
-    const anchors = copper.flatMap((shape) => innerPoints(shape));
+    const anchors = piecesOn(padItem, layer).flatMap((piece) => innerPoints(piece));
     const stride = Math.max(1, lattice.k / 4);
     for (const { column, at: end } of nodesAround(lattice, center, reach)) {
       if ((column % lattice.nx) % stride !== 0 || Math.floor(column / lattice.nx) % stride !== 0 || !wireLegal(maps, net, profile, layerSlot, column)) continue;
@@ -314,17 +323,21 @@ function* columnsInside(lattice: Lattice, shapes: readonly Shape[]): Generator<n
   }
 }
 
-/** A piece of the fixed copper of a net on one layer. */
+/** A piece of the fixed copper of a net on one layer. A wire may end in it where `canLandIn` holds. */
 interface FixedCopper {
   readonly item: OnNetNode['item'];
   readonly shape: Shape;
+  /** That of a piece of pad copper (`PadCopper.landing`). */
+  readonly landing?: Shape;
 }
 
 /** The pads, input wires, input vias and planes of a net on one layer, piece by piece. */
 export function fixedCopper(board: Board, net: NetId, layer: LayerId): FixedCopper[] {
   const { wires, vias } = board.wiring;
   return [
-    ...(board.nets[net]?.pads ?? []).flatMap((index) => copperOn(board.pads[index], layer).map((shape) => ({ item: { kind: 'pad', index } as const, shape }))),
+    ...(board.nets[net]?.pads ?? []).flatMap((index) =>
+      piecesOn(board.pads[index], layer).map(({ shape, landing }) => ({ item: { kind: 'pad', index } as const, shape, ...(landing === undefined ? {} : { landing }) })),
+    ),
     ...wires.flatMap((wire, index) =>
       wire.net !== net || wire.layer !== layer
         ? []
@@ -367,7 +380,9 @@ export function canNeckTo(rules: Rules, profiles: Profiles, pad: Pad, places: re
   return places.some((p) => sqDist(pad.center, p) <= reach * reach);
 }
 
-const copperOn = (pad: Pad | undefined, layer: LayerId): Shape[] => pad?.copper.flatMap((piece) => (piece.layer === layer ? [piece.shape] : [])) ?? [];
+const piecesOn = (pad: Pad | undefined, layer: LayerId): PadCopper[] => pad?.copper.filter((piece) => piece.layer === layer) ?? [];
+
+const copperOn = (pad: Pad | undefined, layer: LayerId): Shape[] => piecesOn(pad, layer).map(({ shape }) => shape);
 
 /** The nodes within `radius` of a point, in the order of their columns. */
 function nodesAround(lattice: Lattice, { x, y }: Point, radius: number): { column: number; at: Point }[] {
@@ -406,12 +421,12 @@ function widthAt(copper: readonly Shape[], p: Point): number {
   return Math.floor(2 * Math.max(...radii));
 }
 
-/** Points of the unit grid in the shape, spread evenly over it. */
-function innerPoints(shape: Shape): Point[] {
-  const { minX, minY, maxX, maxY } = bbox(shape);
+/** Points of the unit grid where a wire may end in the copper, spread evenly over where it may. */
+function innerPoints(piece: PadCopper): Point[] {
+  const { minX, minY, maxX, maxY } = bbox(piece.landing ?? piece.shape);
   const along = (min: number, max: number): number[] =>
     Array.from({ length: INNER_ANCHORS }, (_, index) => roundHalfEven(min + ((index + 0.5) * (max - min)) / INNER_ANCHORS));
-  return along(minY, maxY).flatMap((y) => along(minX, maxX).map((x) => ({ x, y }))).filter((p) => contains(shape, p));
+  return along(minY, maxY).flatMap((y) => along(minX, maxX).map((x) => ({ x, y }))).filter((p) => canLandIn(piece, p));
 }
 
 /** The distance from p to the point of the shape that is farthest from it. */
@@ -420,15 +435,16 @@ function farthest(p: Point, { skeleton, radius }: Shape): number {
 }
 
 /**
- * The last point of the segment from the pad centre to `end` that is in the copper, moved back by `EDGE_INSET`.
- * Null if the segment misses the copper, or if the point is then past the centre or outside the copper.
+ * The last point of the segment from the pad centre to `end` where a wire may end in the copper, moved back by
+ * `EDGE_INSET`. Null if there is none, or if the point is then past the centre or where no wire may end.
  */
-function edgeAnchor(copper: readonly Shape[], center: Point, end: Point): Point | null {
+function edgeAnchor(copper: readonly PadCopper[], center: Point, end: Point): Point | null {
   const length = Math.sqrt(sqDist(center, end));
   const pointAt = (t: number): Point => ({ x: center.x + t * (end.x - center.x), y: center.y + t * (end.y - center.y) });
-  const inCopper = (p: Point): boolean => copper.some((shape) => contains(shape, p));
-  // The last point is `end` or on the boundary. The other candidates are either outside or not the last.
-  const last = [1, ...copper.flatMap((shape) => boundaryCrossings(center, end, shape))]
+  const inCopper = (p: Point): boolean => copper.some((piece) => canLandIn(piece, p));
+  // The last point is `end` or on the boundary of a shape or a landing. The other candidates are either outside or not the last.
+  const bounds = copper.flatMap(({ shape, landing }) => (landing === undefined ? [shape] : [shape, landing]));
+  const last = [1, ...bounds.flatMap((shape) => boundaryCrossings(center, end, shape))]
     .filter((t) => t > 0 && t <= 1 && inCopper(pointAt(t)))
     .reduce((max, t) => Math.max(max, t), 0);
   const t = last - EDGE_INSET / length;

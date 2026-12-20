@@ -79,6 +79,23 @@ describe('from DSN to SES', () => {
     expect(routed.wires.map(({ layer }) => board.layers[layer]?.name)).toEqual(['B.Cu']);
   });
 
+  it('joins input vias that no pad is in to the pads of their net, as KiCad counts them as unconnected otherwise', async () => {
+    const dsn = fixture('standalone-vias');
+    // Net A has its two pads and two vias apart, net B its two pads.
+    expect(verifyDsn(dsn).nets.map(({ unrouted }) => unrouted)).toEqual([3, 1]);
+    const { result } = await routeClean(dsn);
+    const [netA] = result.report.nets;
+    expect(netA?.components.map(({ pads, inputVias }) => [pads.length, inputVias])).toEqual([[2, [0, 1]]]);
+  });
+
+  it('joins input vias to the one pad of their net, as they need connecting as much as a second pad would', async () => {
+    const dsn = fixture('standalone-vias').replace('(pins J1-a1 J1-a2)', '(pins J1-a1)');
+    expect(verifyDsn(dsn).nets.map(({ unrouted }) => unrouted)).toEqual([2, 1]);
+    const { result } = await routeClean(dsn);
+    const [netA] = result.report.nets;
+    expect(netA?.components.map(({ pads, inputVias }) => [pads.length, inputVias])).toEqual([[1, [0, 1]]]);
+  });
+
   it('leads a net around input wires that are wider than its class, and gives its own wires the width of the class', async () => {
     const { board, routed } = await routeClean(fixture('wide'));
     expect(board.wiring.wires.map(({ width }) => width)).toEqual([2500, 2500, 2500]);

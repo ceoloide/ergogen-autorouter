@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { verifySes } from '../../src/api.js';
+import { autoroute } from '../../src/autoroute.js';
 import { contains, gap } from '../../src/geom/distance.js';
 import { type Point, dot, sqDist } from '../../src/geom/point.js';
 import { type Shape, capsule } from '../../src/geom/shapes.js';
@@ -11,6 +12,7 @@ import { type Access, type AccessKind, type EntrySegment, buildAccess } from '..
 import { type Lattice, buildLattice, pointOf } from '../../src/router/lattice.js';
 import { type Profiles, buildProfiles } from '../../src/router/profiles.js';
 import { type StaticMaps, buildStaticMaps, wireLegal } from '../../src/router/static-maps.js';
+import { parseSes } from '../../src/ses/parse.js';
 import { writeSes } from '../../src/ses/write.js';
 import { copperItems } from '../../src/verify/clearance.js';
 import { verifyBoard } from '../../src/verify/verify.js';
@@ -122,6 +124,78 @@ describe('a pad whose centre is blocked by foreign copper', () => {
 
   it('lists the terminals in pad order, without the pad that has no net', () => {
     expect(found.access.terminals.map(({ pad: id }) => found.board.pads[id]?.pin)).toEqual(['a1', 'b1', 'a2', 'b2']);
+  });
+});
+
+describe('a pad between others where a wire of the full width fits only beyond their ends', () => {
+  const found = setup(loadBoard(fixture('fine-pitch')).board);
+  const { kind, entries, nodes } = accessOf(found, 'a1');
+
+  it('gets entry segments of the full width only, though narrower ones would reach nearer nodes', () => {
+    // The pads are 500 µm apart and the nodes 101.7 µm, but no node between the neighbours is far enough from both.
+    expect([found.lattice.pitch, kind, nodes]).toEqual([1017, 'full-width-center', []]);
+    expect(entries.length).toBeGreaterThan(10);
+    for (const { anchorKind, width } of entries) expect([anchorKind, width]).toEqual(['center', 2000]);
+  });
+
+  it('is routed with wires of the full width only, cleanly', async () => {
+    const dsn = fixture('fine-pitch');
+    const result = await autoroute(dsn);
+    expect([result.status, verifySes(dsn, result.ses).routerIntroduced]).toEqual(['complete', []]);
+    const routed = parseSes(result.ses, found.board).content?.routed;
+    expect(routed?.wires.length).toBeGreaterThan(0);
+    expect(new Set(routed?.wires.map(({ width }) => width))).toEqual(new Set([2000]));
+  });
+});
+
+describe('a KiCad custom pad, whose DSN shape is the hull of its anchor and its other shapes', () => {
+  const dsn = fixture('custom-pad');
+  const found = setup(loadBoard(dsn).board);
+  const pad = found.board.pads.find(({ ref }) => ref === 'U1');
+  // The anchor is 700 by 1500 µm around the pin at (5000, -6000) µm. The hull reaches 2850 µm to the right of the pin,
+  // towards the other pad, over what can be no copper.
+  const inAnchor = ({ x, y }: Point): boolean => Math.abs(x - 50000) <= 3500 && Math.abs(y + 60000) <= 7500;
+
+  it('is reached in its anchor only', () => {
+    const nodes = [...found.access.onNet].filter(({ item }) => item.kind === 'pad' && item.index === pad?.id).map(({ column }) => pointOf(found.lattice, column));
+    const entries = found.access.entries.filter((entry) => entry.pad === pad?.id);
+    expect(nodes.length + entries.length).toBeGreaterThan(0);
+    for (const at of [...nodes, ...entries.map(({ anchor }) => anchor)]) expect(inAnchor(at)).toBe(true);
+  });
+
+  it('is routed with every wire end in it lying in its anchor, cleanly', async () => {
+    const result = await autoroute(dsn);
+    expect([result.status, verifySes(dsn, result.ses).routerIntroduced]).toEqual(['complete', []]);
+    const wires = parseSes(result.ses, found.board).content?.routed.wires ?? [];
+    const ends = wires.flatMap(({ points }) => [points[0], points.at(-1)]).filter((end): end is Point => end !== undefined && pad !== undefined && isIn(copperOn(pad, 0), end));
+    expect(ends.length).toBeGreaterThan(0);
+    for (const end of ends) expect(inAnchor(end)).toBe(true);
+  });
+});
+
+describe('a KiCad custom pad whose round anchor reaches past the polygon that the DSN has for it', () => {
+  const dsn = fixture('round-anchor');
+  const found = setup(loadBoard(dsn).board);
+  const pad = found.board.pads.find(({ ref }) => ref === 'U1');
+  // The anchor is a circle of 1600 µm around the pin at (5000, -6000) µm. The DSN has a polygon of 32 sides in it, whose
+  // sides across the axes are 796.1 µm from the pin, so the node at (5796.9, -6000.3) µm is in the anchor only.
+  const inHull = (at: Point): boolean => pad !== undefined && isIn(copperOn(pad, 0), at);
+
+  it('is reached only where it has both', () => {
+    const nodes = [...found.access.onNet].filter(({ item }) => item.kind === 'pad' && item.index === pad?.id).map(({ column }) => pointOf(found.lattice, column));
+    expect(found.lattice.pitch).toBe(1017);
+    expect(nodes).toContainEqual({ x: 56952, y: -60003 });
+    expect(nodes).not.toContainEqual({ x: 57969, y: -60003 });
+    for (const at of nodes) expect(inHull(at)).toBe(true);
+  });
+
+  it('is routed from the side where its anchor reaches past the polygon, with every wire end in both, cleanly', async () => {
+    const result = await autoroute(dsn);
+    expect([result.status, verifySes(dsn, result.ses).routerIntroduced]).toEqual(['complete', []]);
+    const wires = parseSes(result.ses, found.board).content?.routed.wires ?? [];
+    const ends = wires.flatMap(({ points }) => [points[0], points.at(-1)]).filter((end): end is Point => end !== undefined && Math.abs(end.x - 50000) <= 8000);
+    expect(ends.length).toBeGreaterThan(0);
+    for (const end of ends) expect(inHull(end)).toBe(true);
   });
 });
 
@@ -430,7 +504,8 @@ describe('random boards', () => {
         if (width < rules.wireWidth(net)) seen.necked += 1;
       });
 
-      // Every node in reach of the centre that allows a wide enough wire has its entry segment.
+      // Every node in reach of the centre that allows a wide enough wire has its entry segment, but if one where a wire
+      // may go on allows a wire of the full width, only those that do.
       for (const { pad: id } of access.terminals) {
         const pad = board.pads[id];
         const net = pad?.net ?? -1;
@@ -440,13 +515,16 @@ describe('random boards', () => {
           const clearance = rules.required({ kind: 'wire', net }, { kind: 'wire', net });
           const reach = circumradius(copper, pad.center) + rules.wireWidth(net) / 2 + clearance + GUARD + 3 * lattice.pitch;
           const others = otherCopper(net, id, layer);
-          const expected = Array.from({ length: lattice.nx * lattice.ny }, (_, column) => column).filter((column) => {
-            const end = pointOf(lattice, column);
-            const distance = Math.sqrt(sqDist(pad.center, end));
-            if (distance > reach || distance === 0) return false;
-            if (!wireLegal(maps, net, profiles.wireOf(net), slot, column) && !isIn(others, end)) return false;
-            return isClear(net, layer, capsule(pad.center, end, rules.minNeckWidth(net) / 2));
-          });
+          const fitting = (width: number): number[] =>
+            Array.from({ length: lattice.nx * lattice.ny }, (_, column) => column).filter((column) => {
+              const end = pointOf(lattice, column);
+              const distance = Math.sqrt(sqDist(pad.center, end));
+              if (distance > reach || distance === 0) return false;
+              if (!wireLegal(maps, net, profiles.wireOf(net), slot, column) && !isIn(others, end)) return false;
+              return isClear(net, layer, capsule(pad.center, end, width / 2));
+            });
+          const full = fitting(rules.wireWidth(net));
+          const expected = full.some((column) => wireLegal(maps, net, profiles.wireOf(net), slot, column)) ? full : fitting(rules.minNeckWidth(net));
           const actual = access.entries.filter((entry) => entry.pad === id && entry.layer === layer && entry.anchorKind === 'center').map(({ column }) => column);
           expect([...new Set(actual)]).toEqual(expected);
         });

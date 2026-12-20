@@ -2,7 +2,7 @@ import { contains, intersects } from '../geom/distance.js';
 import { type Point, cross, dot, orient } from '../geom/point.js';
 import { type Shape, capsule, circle } from '../geom/shapes.js';
 import { roundHalfEven } from '../geom/units.js';
-import type { Board, LayerId, NetId, Plane, Via, Wire, Wiring } from '../model/board.js';
+import { type Board, type LayerId, type NetId, type Plane, type Via, type Wire, type Wiring, canLandIn } from '../model/board.js';
 import { planeContains } from './planes.js';
 
 /** A straight centre line of copper, or a single point. */
@@ -106,7 +106,7 @@ function buildGraph(board: Board, net: NetId | null, routed: Wiring): NetGraph {
   const inputDiscs = inputVias.map(({ at, via }) => ({ layers: board.vias[via]?.layers ?? [], shape: circle(at, (board.vias[via]?.diameter ?? 0) / 2) }));
   const inside = (copper: readonly { readonly layer: LayerId; readonly shape: Shape }[], { layer, at }: Vertex): boolean =>
     copper.some((piece) => piece.layer === layer && contains(piece.shape, at));
-  const inPad = (vertex: Vertex): boolean => inside(padCopper, vertex);
+  const inPad = ({ layer, at }: Vertex): boolean => padCopper.some((piece) => piece.layer === layer && canLandIn(piece, at));
   const anchored = (vertex: Vertex): boolean =>
     inPad(vertex) ||
     inside(inputCopper, vertex) ||

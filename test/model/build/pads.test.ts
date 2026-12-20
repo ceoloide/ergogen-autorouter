@@ -106,3 +106,59 @@ describe('pad copper', () => {
     expect(pads.map(describePad)).toEqual([['1,0', '0 circle 1,0 r500']]);
   });
 });
+
+describe('the anchor of a KiCad custom pad', () => {
+  // KiCad names the padstack of a custom pad after the size of its anchor, and writes the hull of the anchor and its
+  // other shapes, which can cover what is not copper. This hull reaches from -350 to 2850 µm along x, and ±1250 µm along y.
+  const HULL = '2850 1200 2800 1250 400 1250 -350 750 -350 -750 400 -1250 2300 -1250 2850 -800';
+  const board = buildClean(
+    dsn({
+      placement: '(component I (place A 1000 -2000 front 0) (place B 3000 -2000 back 90))',
+      library: `(image I (pin Cust[F]Pad_700.000000x1500.000000_3200.000000x2500.000000_15_um_A0 1 100 0)
+          (pin Cust[F]Pad_600.000000x600.000000_2000.000000x1000.000000_5_um_B1 2 -100 0) (pin R 3 0 200))
+        (padstack Cust[F]Pad_700.000000x1500.000000_3200.000000x2500.000000_15_um_A0 (shape (polygon F 0 ${HULL})))
+        (padstack Cust[F]Pad_600.000000x600.000000_2000.000000x1000.000000_5_um_B1 (shape (polygon F 0 1500 500 -300 300 -300 -300 1500 -500)))
+        (padstack R (shape (rect F -100 -100 100 100)))`,
+    }),
+  );
+  const landings = (ref: string): string[] =>
+    board.pads.filter((pad) => pad.ref === ref).map(({ pin, copper }) => `${pin} ${copper.map(({ layer, landing }) => `${layer} ${landing === undefined ? 'all' : describeShape(landing)}`).join(' ')}`);
+
+  it('is where a wire may end in it: a rectangle, or a circle if the anchor is square, placed as the pad is', () => {
+    expect(landings('A')).toEqual([
+      '1 0 region 7500,-27500 14500,-27500 14500,-12500 7500,-12500',
+      '2 0 circle 9000,-20000 r3000',
+      '3 0 all',
+    ]);
+  });
+
+  it('is turned and mirrored with the pad, onto the other side', () => {
+    expect(landings('B')).toEqual([
+      '1 1 region 37500,-17500 37500,-24500 22500,-24500 22500,-17500',
+      '2 1 circle 30000,-19000 r3000',
+      '3 1 all',
+    ]);
+  });
+
+  it('is the circle that fits in its size if the corners of a rectangle of that size lie outside the copper', () => {
+    // A polygon of 32 sides in a circle of 1600 µm, which a rectangle of 1600 by 1168 µm sticks out of: the size is that
+    // of a round anchor, whose height differs from its width.
+    const round = Array.from({ length: 32 }, (_, index) => ((index + 0.5) * Math.PI) / 16)
+      .map((angle) => `${(800 * Math.cos(angle)).toFixed(3)} ${(800 * Math.sin(angle)).toFixed(3)}`)
+      .join(' ');
+    const names = ['1600.000000x1168.000000', '1600x1600.000000', '1168.000000x1600.000000', '0.000000x0.000000'].map((size) => `Cust[F]Pad_${size}_1600x1600_33_um_C`);
+    const { pads } = buildClean(
+      dsn({
+        placement: '(component I (place C 5000 -6000 front 0))',
+        library: `(image I ${names.map((name, index) => `(pin ${name} ${index + 1} ${index * 2000} 0)`).join(' ')})
+          ${[...new Set(names)].map((name) => `(padstack ${name} (shape (polygon F 0 ${round})))`).join(' ')}`,
+      }),
+    );
+    expect(pads.map(({ pin, copper }) => `${pin} ${copper.map(({ landing }) => (landing === undefined ? 'all' : describeShape(landing))).join(' ')}`)).toEqual([
+      '1 circle 50000,-60000 r5840',
+      '2 circle 70000,-60000 r8000',
+      '3 circle 90000,-60000 r5840',
+      '4 all',
+    ]);
+  });
+});

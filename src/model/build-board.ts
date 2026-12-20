@@ -1,11 +1,12 @@
 import type { Diagnostic } from '../dsn/diagnostics.js';
 import type { Dec, DsnArea, DsnDocument, DsnRule, DsnShape, DsnXY } from '../dsn/document.js';
+import { contains } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
 import { type Ring, type Shape, capsule, circle, region } from '../geom/shapes.js';
 import { type FinePoint, type Placement, mirrorLayerIndex, placeImagePoint } from '../geom/transform.js';
 import { type Rotation, rotationFromDecimalDegrees } from '../geom/trig.js';
 import { MAX_COORD, decimalToFine, decimalToUnits } from '../geom/units.js';
-import type { Board, Component, Cutout, Hole, Layer, LayerId, Net, NetClass, NetId, Pad, Plane, RuleArea, ViaPadstack, Wiring } from './board.js';
+import type { Board, Component, Cutout, Hole, Layer, LayerId, Net, NetClass, NetId, Pad, PadCopper, Plane, RuleArea, ViaPadstack, Wiring } from './board.js';
 import { normaliseBoard } from './normalise.js';
 import { resolvePinRef } from './pin-refs.js';
 import { UNITS_PER_UM, findUnsupported, layerType, regionCorners, viaPadstackNames, viaSpan } from './unsupported.js';
@@ -116,11 +117,38 @@ interface PinPosition {
   readonly rotation: Rotation;
 }
 
-/** Padstack copper on one layer in padstack space: a spine with a radius, or a ring. */
-type PadShape = { readonly layer: LayerId } & (
-  | { readonly a: FinePoint; readonly b: FinePoint; readonly radius: number }
-  | { readonly ring: readonly FinePoint[] }
-);
+/** A shape in padstack space: a spine with a radius, or a ring. */
+type PadOutline = { readonly a: FinePoint; readonly b: FinePoint; readonly radius: number } | { readonly ring: readonly FinePoint[] };
+
+/** Padstack copper on one layer, and where a wire may end in it if not anywhere (`PadCopper.landing`). */
+type PadShape = { readonly layer: LayerId; readonly landing?: PadOutline } & PadOutline;
+
+/** The name that KiCad gives the padstack of a custom pad, with the size of its anchor in µm: `Cust[T]Pad_700x1500_…`. */
+const CUSTOM_PAD = /^Cust\[[^\]]*\]Pad_(\d{1,6}(?:\.\d{1,6})?)x(\d{1,6}(?:\.\d{1,6})?)_/;
+
+/** The shape of an outline, whose points `place` puts where they belong. */
+const shapeOf = (outline: PadOutline, place: (point: FinePoint) => Point): Shape =>
+  'ring' in outline ? region([{ points: outline.ring.map(place) }]) : capsule(place(outline.a), place(outline.b), outline.radius);
+
+/**
+ * The anchor of a custom pad with this copper, centred on the pin, or null for any other padstack, or one without a size.
+ * It is a circle if it is as wide as it is high, and else a rectangle, unless a corner of that lies outside the copper.
+ * Then the size is that of a round anchor, whose height and width differ, and the anchor is the circle that fits in both.
+ */
+function customPadAnchor(padstack: string, copper: readonly PadOutline[], log: Log, path: string): PadOutline | null {
+  const match = CUSTOM_PAD.exec(padstack);
+  if (match === null) return null;
+  const [, width = '0', height = '0'] = match;
+  const [w, h] = [log.length(width, path), log.length(height, path)];
+  if (!(w > 0 && h > 0)) return null;
+  const center = { x: 0, y: 0 };
+  const round = { a: center, b: center, radius: Math.min(w, h) / 2 };
+  if (w === h) return round;
+  const { x, y } = log.finePoint({ x: width, y: height }, path);
+  const ring = [{ x: -x / 2, y: -y / 2 }, { x: x / 2, y: -y / 2 }, { x: x / 2, y: y / 2 }, { x: -x / 2, y: y / 2 }];
+  const shapes = copper.map((outline) => shapeOf(outline, (p) => p));
+  return shapes.every((shape) => ring.every((corner) => contains(shape, corner))) ? { ring } : round;
+}
 
 interface ImagePin extends PinPosition {
   readonly name: string;
@@ -339,7 +367,8 @@ function buildImages({ library }: DsnDocument, padstacks: Padstacks, layerOf: La
         }
         return { layer, ring: supported(regionCorners(shape)).map((corner) => log.finePoint(corner, path)) };
       });
-      return [id, copper];
+      const landing = customPadAnchor(id, copper, log, 'pcb/library/padstack');
+      return [id, landing === null ? copper : copper.map((piece) => ({ ...piece, landing }))];
     }),
   );
   const images = log.index(library.images, ({ id }) => id, 'image', 'pcb/library/image');
@@ -396,9 +425,10 @@ function placeComponents(
       const placed: Placement = { at: log.finePoint(place, path), rotation: log.rotation(rotation, path), side };
       for (const pin of image?.pins ?? []) {
         const toWorld = (point: FinePoint): Point => log.placed(point, pin, placed, path);
-        const copper = pin.copper.map((shape) => ({
-          layer: mirrorLayerIndex(shape.layer, layerCount, side),
-          shape: 'ring' in shape ? region([{ points: shape.ring.map(toWorld) }]) : capsule(toWorld(shape.a), toWorld(shape.b), shape.radius),
+        const copper = pin.copper.map(({ layer, landing, ...outline }): PadCopper => ({
+          layer: mirrorLayerIndex(layer, layerCount, side),
+          shape: shapeOf(outline, toWorld),
+          ...(landing === undefined ? {} : { landing: shapeOf(landing, toWorld) }),
         }));
         idsOfComponent.set(pin.name, pads.length);
         pads.push({

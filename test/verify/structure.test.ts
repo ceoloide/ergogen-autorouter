@@ -176,5 +176,31 @@ describe('router structure', () => {
       ]);
       expect(check([via([220000, -350000], { net: null, via: LARGE })])).toEqual(['dangling via0 at 220000,-350000']);
     });
+
+    it('is the end of a wire in a KiCad custom pad outside its anchor, where the hull in the DSN may have no copper', () => {
+      // The anchor is 700 by 1500 µm around (5000, -6000) µm, the hull reaches 2850 µm to the right. A wire from the other pad.
+      const { board: custom, diagnostics } = loadBoard(readFixture('router/access/custom-pad.dsn'));
+      expect(diagnostics).toEqual([]);
+      const ends = (end: XY): string[] =>
+        verifyBoard(custom, { wires: [wire([[160000, -60000], end], { net: 0 })], vias: [] }).routerIntroduced.map(({ kind, at }) => `${kind} at ${at.x},${at.y}`);
+      expect(ends([50000, -60000])).toEqual([]);
+      expect(ends([53500, -60000])).toEqual([]);
+      expect(ends([53501, -60000])).toEqual(['dangling at 53501,-60000']);
+      expect(ends([75000, -60000])).toEqual(['dangling at 75000,-60000']);
+    });
+
+    it('is the end of a wire in the anchor of a KiCad custom pad outside the polygon that the DSN has for the pad', () => {
+      // A polygon of 32 sides in a circle of 1600 µm around (5000, -6000) µm: its sides across the axes are 796.1 µm away.
+      const round = readFixture('router/access/round-anchor.dsn');
+      const ends = (dsn: string, end: XY): string[] =>
+        verifyBoard(loadBoard(dsn).board, { wires: [wire([[160000, -60000], end], { net: 0 })], vias: [] }).routerIntroduced.map(({ kind, at }) => `${kind} at ${at.x},${at.y}`);
+      expect(ends(round, [57961, -60000])).toEqual([]);
+      expect(ends(round, [57969, -60003])).toEqual(['dangling at 57969,-60003']);
+      // A size of 1600 by 1168 µm is that of a round anchor, as a rectangle of it sticks out of the polygon.
+      const oblong = round.replaceAll('Pad_1600.000000x1600.000000', 'Pad_1600.000000x1168.000000');
+      expect(ends(oblong, [55840, -60000])).toEqual([]);
+      expect(ends(oblong, [57000, -60000])).toEqual(['dangling at 57000,-60000']);
+      expect(ends(oblong, [57500, -54500])).toEqual(['dangling at 57500,-54500']);
+    });
   });
 });

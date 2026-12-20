@@ -1,6 +1,6 @@
-import { contains, pointSkeletonDistance } from '../geom/distance.js';
+import { pointSkeletonDistance } from '../geom/distance.js';
 import { type Point, sqDist } from '../geom/point.js';
-import type { Board, NetConnectivity } from '../model/board.js';
+import { type Board, type NetConnectivity, canLandIn, needsConnection } from '../model/board.js';
 import { type OnNetNode, fixedCopper } from './access.js';
 import type { RouterContext } from './context.js';
 import { type Lattice, pointOf } from './lattice.js';
@@ -14,7 +14,7 @@ type Window = SearchRequest['window'];
 
 /** What is left of a net that `growTree` could not connect as a whole. */
 export interface Remainder {
-  /** How many more connections it would take to connect all pads. */
+  /** How many more connections it would take to connect all parts that need it. */
   readonly missing: number;
   /** The pads that could not be connected to others, as indices into `Board.pads`. If it can be either of two, it has both. */
   readonly cutOff: readonly number[];
@@ -24,6 +24,8 @@ export interface Remainder {
 interface Part {
   /** Indices into `Board.pads`. */
   readonly pads: readonly number[];
+  /** Whether it must be joined to the others: `needsConnection` holds for it. If not, it is a plane that others may be joined to. */
+  readonly needed: boolean;
   /** Where a path may meet the part, but for its planes: at its pads, in its input wiring, and at every node of its connections. */
   readonly endpoints: readonly Endpoint[];
   /** Indices into `Board.planes`. */
@@ -52,8 +54,9 @@ export function fixedEndpoints({ board, lattice, access }: RouterContext): Fixed
     endpoints.pad[pad]?.push({ kind: 'entry', entry: id });
     if (endsIn === 'node') continue;
     // No wire may be at the end, so it is not an on-net node of the copper around it, but the segment may meet it there.
-    for (const { item, shape } of fixedCopper(board, net, layer)) {
-      if (item.kind === 'plane' || (item.kind === 'pad' && item.index === pad) || !contains(shape, end)) continue;
+    for (const piece of fixedCopper(board, net, layer)) {
+      const { item } = piece;
+      if (item.kind === 'plane' || (item.kind === 'pad' && item.index === pad) || !canLandIn(piece, end)) continue;
       endpoints[item.kind][item.index]?.push({ kind: 'node', layerSlot: lattice.layers.indexOf(layer), column });
     }
   }
@@ -67,7 +70,8 @@ export function fixedEndpoints({ board, lattice, access }: RouterContext): Fixed
  *
  * Every search starts from the part with the fewest pads, one without a plane if there is one, and leads to the part
  * nearest to it and to all parts with a plane. A part that a connection has joined to another is one part with it.
- * Input wiring that no pad is joined to is not a part, but a plane without a pad is one that others may be joined to.
+ * Input wiring that `needsConnection` does not hold for is not a part, but a plane without a pad is one that others may
+ * be joined to.
  * If there is no path inside the window, the window widens. The last window is the whole lattice, with all other parts
  * as targets. If that fails as well, the part is left out, because nothing that is routed later can bring it in reach:
  * it would be in reach of that already.
@@ -85,14 +89,16 @@ export function* growTree(
 ): Generator<TreeSearch, Remainder, RoutedConnection | null> {
   const { board, lattice } = context;
   const all = components
-    .filter(({ pads, planes }) => pads.length > 0 || planes.length > 0)
-    .map(({ pads, planes, inputWires, inputVias }): Part => {
+    .filter((component) => needsConnection(component) || component.planes.length > 0)
+    .map((component): Part => {
+      const { pads, planes, inputWires, inputVias } = component;
       const inWiring = [
         ...inputWires.flatMap((wire) => endpointsOf['input-wire'][wire] ?? []),
         ...inputVias.flatMap((via) => endpointsOf['input-via'][via] ?? []),
       ];
       return {
         pads,
+        needed: needsConnection(component),
         endpoints: [...pads.flatMap((pad) => endpointsOf.pad[pad] ?? []), ...inWiring],
         planes,
         points: [
@@ -104,11 +110,11 @@ export function* growTree(
   let parts = all.filter(({ endpoints, planes }) => endpoints.length > 0 || planes.length > 0);
   const leftOut = all.filter((part) => !parts.includes(part));
   const cutOff = leftOut.flatMap(({ pads }) => pads);
-  // The first part with a pad needs no connection. It can be one that is left out.
-  let missing = Math.max(0, leftOut.length - (parts.some(({ pads }) => pads.length > 0) ? 0 : 1));
+  // The first part that needs a connection needs none itself. It can be one that is left out.
+  let missing = Math.max(0, leftOut.length - (parts.some(({ needed }) => needed) ? 0 : 1));
 
   for (;;) {
-    const [first, ...rest] = parts.filter(({ pads }) => pads.length > 0);
+    const [first, ...rest] = parts.filter(({ needed }) => needed);
     if (first === undefined || rest.length === 0) return { missing, cutOff };
     const source = rest.reduce((least, part) => (isBetterSource(part, least) ? part : least), first);
     const others = parts.filter((part) => part !== source);
@@ -191,6 +197,7 @@ function joined({ board, profiles, lattice, access }: RouterContext, source: Par
   const met = [source, ...reached];
   const whole: Part = {
     pads: met.flatMap(({ pads }) => pads),
+    needed: true,
     endpoints: [...met.flatMap(({ endpoints }) => endpoints), ...steps.map((step): Endpoint => ({ kind: 'node', ...step }))],
     planes: met.flatMap(({ planes }) => planes),
     points: [...met.flatMap(({ points }) => points), ...steps.map(({ column }) => pointOf(lattice, column))],

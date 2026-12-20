@@ -1,7 +1,7 @@
 import { contains, intersects } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
 import { circle } from '../geom/shapes.js';
-import type { Board, LayerId, NetId, Via, Wire, Wiring } from '../model/board.js';
+import { type Board, type LayerId, type NetId, type Via, type Wire, type Wiring, canLandIn } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
 import type { CopperIndex, CopperItem } from './clearance.js';
 import type { ItemRef, Violation } from './report.js';
@@ -11,13 +11,17 @@ import type { ItemRef, Violation } from './report.js';
  * `items` is what `copper` indexes. An item without a net has no copper to end in, and no width or padstack.
  */
 export function structureViolations(board: Board, routed: Wiring, items: readonly CopperItem[], copper: CopperIndex, rules: Rules): Violation[] {
-  /** Whether p is inside copper of the net on the layer: a pad, or anything but the item `self` if it is given. */
+  /**
+   * Whether p is inside copper of the net on the layer: a pad, or anything but the item `self` if it is given. In a pad,
+   * it must be where a wire may end.
+   */
   const inCopper = (p: Point, net: NetId, layer: LayerId, self?: ItemRef): boolean =>
     copper(layer, { minX: p.x, minY: p.y, maxX: p.x, maxY: p.y }, 0).some(({ item, shape }) => {
       const ref = items[item]?.ref;
       if (ref === undefined || ref.net !== net) return false;
       const eligible = self === undefined ? ref.kind === 'pad' : !(ref.kind === self.kind && ref.index === self.index && ref.origin === self.origin);
-      return eligible && contains(shape, p);
+      const piece = ref.kind === 'pad' ? board.pads[ref.index]?.copper.find((own) => own.shape === shape) : undefined;
+      return eligible && canLandIn(piece ?? { shape }, p);
     });
   /** Whether the end of a wire or the centre of a via is in copper of the net. A plane only has to be within `planeReach` of it. */
   const anchored = (p: Point, self: ItemRef, layers: readonly LayerId[], planeReach: number): boolean => {

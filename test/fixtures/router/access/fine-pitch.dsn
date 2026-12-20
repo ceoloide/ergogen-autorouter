@@ -1,0 +1,34 @@
+(pcb fine-pitch.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  9000 0  9000 -9000  0 -9000  0 0))
+    (via Via)
+    (rule (width 200) (clearance 200) (clearance 50 (type smd_smd)))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Finger 1 2000 -2000)
+      (pin Finger 2 2500 -2000)
+      (pin Finger a1 3000 -2000)
+      (pin Finger 3 3500 -2000)
+      (pin Finger 4 4000 -2000)
+      (pin Round a2 7500 -7500)
+    )
+    (padstack Finger (shape (rect F.Cu -150 -650 150 650)) (attach off))
+    (padstack Round (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-1 J1-2 J1-3 J1-4))
+  )
+  (wiring
+  )
+)
