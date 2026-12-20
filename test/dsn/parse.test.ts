@@ -94,6 +94,7 @@ describe('KiCad dialect (ARCHITECTURE §3.2)', () => {
 
   it('@n pad names and pin rotation', () => {
     expect(document.library.images[0]).toMatchObject({ id: 'lib:R_0603', outlines: [{ kind: 'path' }, { kind: 'polygon' }], keepouts: [] });
+    expect(document.library.images[0]).not.toHaveProperty('viaKeepouts');
     expect(document.library.images[0]?.pins).toStrictEqual([
       { padstack: 'Rect[T]Pad_800x900_um', name: '1', x: '-800', y: '0' },
       { padstack: 'Rect[T]Pad_800x900_um', rotation: '90', name: '1@1', x: '800', y: '0' },
@@ -105,6 +106,17 @@ describe('KiCad dialect (ARCHITECTURE §3.2)', () => {
     expect(document.library.images[1]?.keepouts).toStrictEqual([
       { id: '', shape: { kind: 'circle', layer: 'Top-Side.Cu', diameter: '2200' }, windows: [] },
       { id: '', shape: { kind: 'circle', layer: 'Неверх', diameter: '2200', center: { x: '100', y: '-200' } }, windows: [] },
+    ]);
+  });
+
+  it('image via_keepout with a window', () => {
+    const corners = [['-500', '-500'], ['500', '-500'], ['500', '500'], ['-500', '500']].map(([x, y]) => ({ x, y }));
+    expect(document.library.images[1]?.viaKeepouts).toStrictEqual([
+      {
+        id: '',
+        shape: { kind: 'polygon', layer: 'Top-Side.Cu', width: '0', points: corners },
+        windows: [{ kind: 'rect', layer: 'Top-Side.Cu', a: { x: '-100', y: '-100' }, b: { x: '100', y: '100' } }],
+      },
     ]);
   });
 

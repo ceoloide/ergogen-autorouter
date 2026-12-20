@@ -78,6 +78,8 @@ export interface DsnDocument {
       readonly outlines: readonly DsnShape[];
       readonly pins: readonly DsnPin[];
       readonly keepouts: readonly DsnArea[];
+      /** Absent when the image has none. */
+      readonly viaKeepouts?: readonly DsnArea[];
     }[];
     readonly padstacks: readonly {
       readonly id: string;

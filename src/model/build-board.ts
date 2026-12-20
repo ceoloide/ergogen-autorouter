@@ -155,9 +155,19 @@ interface ImagePin extends PinPosition {
   readonly copper: readonly PadShape[];
 }
 
+/** A keepout or via_keepout of an image that is not the circle of a hole. */
+interface ImageArea {
+  /** The image layer whose copper it restricts; null for a keepout on `signal`, which is an opening in the board. */
+  readonly layer: LayerId | null;
+  readonly blocks: RuleArea['blocks'];
+  /** A circle, or rings: the outline, then its windows. */
+  readonly outline: { readonly at: FinePoint; readonly radius: number } | { readonly rings: readonly (readonly FinePoint[])[] };
+}
+
 interface Image {
   readonly pins: readonly ImagePin[];
   readonly holes: readonly { readonly at: FinePoint; readonly radius: number }[];
+  readonly areas: readonly ImageArea[];
 }
 
 type Padstacks = ReadonlyMap<string, DsnDocument['library']['padstacks'][number]>;
@@ -201,14 +211,15 @@ function assemble(document: DsnDocument, log: Log): Board {
   const { classes, classIds } = buildClasses(document, [...netIds.keys()], defaults, viaIds, log);
 
   const images = buildImages(document, padstacks, layerOf, log);
-  const { components, unconnectedPads, padIds, holes } = placeComponents(document, images, layers.length, log);
+  const { components, unconnectedPads, padIds, holes, ...imageAreas } = placeComponents(document, images, layers.length, log);
   const { padNets, netPads } = connectPads(network, padIds, netOf, log);
 
   // A keepout on `signal` is an opening in the board; on a layer of the board it only forbids copper.
   const isCutout = ({ shape }: DsnArea): boolean => shape.layer === 'signal';
-  const cutouts = structure.keepouts
-    .filter(isCutout)
-    .map((area): Cutout => ({ shape: areaShape(area, 'pcb/structure/keepout'), exemptNet: null }));
+  const cutouts = [
+    ...structure.keepouts.filter(isCutout).map((area): Cutout => ({ shape: areaShape(area, 'pcb/structure/keepout'), exemptNet: null })),
+    ...imageAreas.cutouts,
+  ];
   const ruleArea = (blocks: RuleArea['blocks'], path: string) => (area: DsnArea): RuleArea => ({
     layer: layerOf(area.shape.layer, path),
     shape: areaShape(area, path),
@@ -238,6 +249,7 @@ function assemble(document: DsnDocument, log: Log): Board {
     ruleAreas: [
       ...structure.keepouts.filter((area) => !isCutout(area)).map(ruleArea('wires-and-vias', 'pcb/structure/keepout')),
       ...structure.viaKeepouts.map(ruleArea('vias', 'pcb/structure/via_keepout')),
+      ...imageAreas.ruleAreas,
     ],
     planes,
     wiring,
@@ -373,8 +385,17 @@ function buildImages({ library }: DsnDocument, padstacks: Padstacks, layerOf: La
   );
   const images = log.index(library.images, ({ id }) => id, 'image', 'pcb/library/image');
   return new Map(
-    [...images].map(([id, { pins, keepouts }]) => {
+    [...images].map(([id, { pins, keepouts, viaKeepouts = [] }]) => {
       const path = 'pcb/library/image/pin';
+      // A keepout on `signal` is an opening, like one of the structure. A keepout circle is a hole, wherever it is.
+      const area = (blocks: RuleArea['blocks'], areaPath: string) => ({ shape, windows }: DsnArea): ImageArea => ({
+        layer: blocks === 'wires-and-vias' && shape.layer === 'signal' ? null : layerOf(shape.layer, areaPath),
+        blocks,
+        outline:
+          shape.kind === 'circle'
+            ? { at: log.finePoint(shape.center ?? origin, areaPath), radius: log.length(shape.diameter, areaPath) / 2 }
+            : { rings: [shape, ...windows].map((ring) => supported(regionCorners(ring)).map((corner) => log.finePoint(corner, areaPath))) },
+      });
       log.index(pins, ({ name }) => name, 'pin', path);
       return [
         id,
@@ -384,11 +405,15 @@ function buildImages({ library }: DsnDocument, padstacks: Padstacks, layerOf: La
             if (copper === undefined) log.error('unknown-padstack', path, `padstack "${pin.padstack}" of image "${id}" is not in the library`);
             return { name: pin.name, at: log.finePoint(pin, path), rotation: log.rotation(pin.rotation ?? '0', path), copper: copper ?? [] };
           }),
-          holes: keepouts.map(({ shape }) => {
-            const { center, diameter } = supported(shape.kind === 'circle' ? shape : null);
+          holes: keepouts.flatMap(({ shape }) => {
+            if (shape.kind !== 'circle') return [];
             const holePath = 'pcb/library/image/keepout';
-            return { at: log.finePoint(center ?? origin, holePath), radius: log.length(diameter, holePath) / 2 };
+            return [{ at: log.finePoint(shape.center ?? origin, holePath), radius: log.length(shape.diameter, holePath) / 2 }];
           }),
+          areas: [
+            ...keepouts.filter(({ shape }) => shape.kind !== 'circle').map(area('wires-and-vias', 'pcb/library/image/keepout')),
+            ...viaKeepouts.map(area('vias', 'pcb/library/image/via_keepout')),
+          ],
         },
       ];
     }),
@@ -403,14 +428,18 @@ function placeComponents(
   images: ReadonlyMap<string, Image>,
   layerCount: number,
   log: Log,
-): { components: Component[]; unconnectedPads: Omit<Pad, 'net'>[]; padIds: PadIds; holes: Hole[] } {
+): { components: Component[]; unconnectedPads: Omit<Pad, 'net'>[]; padIds: PadIds; holes: Hole[]; cutouts: Cutout[]; ruleAreas: RuleArea[] } {
   const path = 'pcb/placement/component/place';
   const padstackOrigin: FinePoint = { x: 0, y: 0 };
+  /** Where a point of the image itself, not of a pin, is placed from. */
+  const imageOrigin: PinPosition = { at: padstackOrigin, rotation: { cos: 1, sin: 0 } };
   const components: Component[] = [];
   const pads: Omit<Pad, 'net'>[] = [];
   const padIds = new Map<string, Map<string, number>>();
   // An image has one keepout circle per layer for each hole, so holes are keyed by position.
   const holes = new Map<string, { readonly at: Point; readonly radius: number }>();
+  const cutouts: Cutout[] = [];
+  const ruleAreas: RuleArea[] = [];
 
   for (const { image: imageId, places } of placement) {
     const image = images.get(imageId);
@@ -440,11 +469,18 @@ function placeComponents(
           copper,
         });
       }
+      const toWorld = (point: FinePoint): Point => log.placed(point, imageOrigin, placed, path);
       for (const hole of image?.holes ?? []) {
-        const world = log.placed(hole.at, { at: padstackOrigin, rotation: { cos: 1, sin: 0 } }, placed, path);
+        const world = toWorld(hole.at);
         const key = `${world.x},${world.y}`;
         // Concentric circles cover what the largest one covers.
         holes.set(key, { at: world, radius: Math.max(hole.radius, holes.get(key)?.radius ?? 0) });
+      }
+      for (const { layer, blocks, outline } of image?.areas ?? []) {
+        const shape =
+          'rings' in outline ? region(outline.rings.map((ring) => ({ points: ring.map(toWorld) }))) : circle(toWorld(outline.at), outline.radius);
+        if (layer === null) cutouts.push({ shape, exemptNet: null });
+        else ruleAreas.push({ layer: mirrorLayerIndex(layer, layerCount, side), shape, blocks, enforced: true });
       }
     }
   }
@@ -453,6 +489,8 @@ function placeComponents(
     unconnectedPads: pads,
     padIds,
     holes: [...holes.values()].map(({ at, radius }) => ({ shape: circle(at, radius), exemptNet: null })),
+    cutouts,
+    ruleAreas,
   };
 }
 

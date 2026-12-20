@@ -98,7 +98,7 @@ export function writeDsn(document: DsnDocument): string {
       document.placement.flatMap(({ image, places }) => block(`component ${token(image)}`, places.map(place))),
     ),
     ...block('library', [
-      ...library.images.flatMap(({ id, outlines, pins, keepouts }) =>
+      ...library.images.flatMap(({ id, outlines, pins, keepouts, viaKeepouts = [] }) =>
         block(`image ${token(id)}`, [
           ...outlines.map((outline) => `(outline ${shape(outline)})`),
           ...pins.map(({ padstack, rotation, name, x, y }) => {
@@ -106,6 +106,7 @@ export function writeDsn(document: DsnDocument): string {
             return `(pin ${token(padstack)}${rotate} ${token(name)} ${x} ${y})`;
           }),
           ...keepouts.flatMap((keepout) => area('keepout', keepout)),
+          ...viaKeepouts.flatMap((keepout) => area('via_keepout', keepout)),
         ]),
       ),
       ...library.padstacks.flatMap(({ id, shapes, attach }) =>

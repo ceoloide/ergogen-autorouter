@@ -25,7 +25,7 @@ const EXAMPLES: Readonly<Record<string, readonly [severity: 'error' | 'warning',
   'unsupported-wire-keepout': ['error', { structure: `(wire_keepout "" (polygon F 0 ${square}))` }],
   'unsupported-bend-keepout': ['error', { structure: `(bend_keepout "" (polygon F 0 ${square}))` }],
   'unsupported-conductor': ['error', { library: '(image I (conductor (path F 100 0 0 9 9)))' }],
-  'unsupported-via-keepout': ['error', { library: '(image I (via_keepout "" (circle F 100)))' }],
+  'unsupported-via-keepout': ['error', { wiring: '(via_keepout "" (circle F 100))' }],
   'unsupported-via': ['error', { library: '(image I (via V 0 0))' }],
   'unsupported-unit': [
     'error',
@@ -54,8 +54,13 @@ const EXAMPLES: Readonly<Record<string, readonly [severity: 'error' | 'warning',
   ],
   'unsupported-image-keepout': [
     'error',
-    { library: `(image I (keepout "" (polygon F 0 ${square})))` },
     { library: '(image I (keepout "" (circle F 100) (window (circle F 10))))' },
+    { library: `(image I (keepout "" (path F 0 ${square})))` },
+    { library: `(image I (keepout "" (polygon F 10 ${square})))` },
+    { library: '(image I (keepout "" (polygon F 0 0 0 9 9)))' },
+    { library: `(image I (keepout "" (polygon F 0 ${square}) (window (circle F 1))))` },
+    { library: '(image I (via_keepout "" (circle F 100) (window (circle F 10))))' },
+    { library: `(image I (via_keepout "" (path F 0 ${square})))` },
   ],
   'unsupported-wire-shape': ['error', { wiring: `(wire (polygon F 0 ${square}))` }, { wiring: '(wire (path F 100 0 0))' }],
   'unsupported-via-padstack': [
@@ -129,6 +134,7 @@ describe('the table of unsupported constructs', () => {
     ['a rectangular boundary', { structure: '(boundary (rect pcb 0 0 9 9))' }],
     ['float residue in a via centre and an equal diameter written differently', viaPadstack('(shape (circle F 600 0 -1.13687e-13)) (shape (circle B 600.0))')],
     ['a padstack on one layer that is not a via', padstack('(shape (circle F 600)) (attach off)')],
+    ['image keepouts and via_keepouts that are circles or areas', { library: `(image I (keepout "" (rect F 0 0 9 9)) (keepout "" (polygon signal 0 ${square}) (window (rect signal 1 1 2 2))) (via_keepout "" (circle B 100)) (via_keepout "" (polygon F 0 ${square})))` }],
   ])('accepts %s', (_, sections) => {
     expect(outcome(dsn(sections))).toEqual([]);
   });

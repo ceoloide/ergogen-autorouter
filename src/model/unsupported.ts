@@ -46,6 +46,9 @@ export function regionCorners(shape: DsnShape): readonly DsnXY[] | null {
   return corners.length >= 3 ? corners : null;
 }
 
+/** Whether a shape of a plane, keepout or window outlines an area. A boundary may also be a closed path. */
+const isArea = (shape: DsnShape): boolean => shape.kind !== 'path' && regionCorners(shape) !== null;
+
 /**
  * The diameter in units and the layers of a padstack that is the same centred circle on each of two or more adjacent
  * layers, or on the one layer of a board that has one: a through, blind or buried via. Layers are indices into
@@ -99,7 +102,7 @@ function findAreaShapes({ structure }: DsnDocument): Finding[] {
     ...structure.keepouts.map((area) => ({ area, head: 'keepout' })),
     ...structure.viaKeepouts.map((area) => ({ area, head: 'via_keepout' })),
   ].flatMap(({ area, head }) =>
-    [area.shape, ...area.windows].map((shape) => ({ shape, head, isArea: shape.kind !== 'path' && regionCorners(shape) !== null })),
+    [area.shape, ...area.windows].map((shape) => ({ shape, head, isArea: isArea(shape) })),
   );
   const boundary = structure.boundary.map((shape) => ({ shape, head: 'boundary', isArea: regionCorners(shape) !== null }));
   return [...boundary, ...areas]
@@ -123,7 +126,7 @@ export const UNSUPPORTED: readonly UnsupportedConstruct[] = [
   keyword('wire_keepout', 'error', 'the obstacle would be missing'),
   keyword('bend_keepout', 'error', 'the obstacle would be missing'),
   keyword('conductor', 'error', 'the copper would be missing'),
-  // The parser models these two elsewhere, but not inside an image.
+  // The parser models these two in the structure, and a via_keepout in an image too, but nowhere else.
   keyword('via_keepout', 'error', 'the obstacle would be missing'),
   keyword('via', 'error', 'the copper would be missing'),
   {
@@ -162,10 +165,10 @@ export const UNSUPPORTED: readonly UnsupportedConstruct[] = [
     code: 'unsupported-image-keepout',
     severity: 'error',
     find: ({ library }) =>
-      library.images.flatMap(({ id, keepouts }) =>
-        keepouts
-          .filter(({ shape, windows }) => shape.kind !== 'circle' || windows.length > 0)
-          .map(() => ({ message: `image "${id}" has a keepout that is not a plain circle`, path: 'pcb/library/image/keepout' })),
+      library.images.flatMap(({ id, keepouts, viaKeepouts = [] }) =>
+        [...keepouts.map((area) => ({ area, head: 'keepout' })), ...viaKeepouts.map((area) => ({ area, head: 'via_keepout' }))]
+          .filter(({ area: { shape, windows } }) => !(shape.kind === 'circle' ? windows.length === 0 : isArea(shape) && windows.every(isArea)))
+          .map(({ head }) => ({ message: `image "${id}" has a ${head} that is neither a plain circle nor an area`, path: `pcb/library/image/${head}` })),
       ),
   },
   {
