@@ -62,7 +62,8 @@ const DEFAULT_MAX_LATTICE_NODES = 24e6;
  * Routes the board of a DSN and returns the routing as an SES. The wires and vias of the DSN stay as they are, whatever
  * their type, and new wires may start and end in them. The result depends only on the arguments, unless
  * `stoppedBy` is `time`. It has no violation that the router introduced: connections with one are removed, and are
- * then missing from the result.
+ * then missing from the result. Lengths and skews that miss the targets of the rule options are only reported, in
+ * `report.constraints` and as warnings: nothing is removed for them.
  *
  * Rejects with `DsnParseError`, `UnsupportedBoardError`, a `RangeError` if `maxLatticeNodes` is below the number of
  * routable layers, a rule option cannot apply or a layer direction is neither `horizontal` nor `vertical`, or a
@@ -91,7 +92,7 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
   const { stoppedBy, passes, expansions } = await session.run(options);
 
   // The router keeps every rule by construction. The check does not rely on that. It ends, because each round removes
-  // a connection.
+  // a connection. Constraints are not violations, so they remove nothing.
   const illegal: Diagnostic[] = [];
   let wiring = session.wiring();
   let report = verifyBoard(board, wiring, options);

@@ -132,13 +132,22 @@ function overlay<T extends object>(keys: readonly (keyof T)[], a: T | undefined,
   return merged;
 }
 
-const SCALARS = ['edgeClearance', 'holeClearance', 'minNeckWidth'] as const satisfies readonly (keyof RuleOptions)[];
+const REPLACED = [
+  'edgeClearance',
+  'holeClearance',
+  'minNeckWidth',
+  'creepageRules',
+  'diffPairs',
+  'lengthRules',
+  'matchGroups',
+  'allowStackedVias',
+] as const satisfies readonly (keyof RuleOptions)[];
 const CLASS_FIELDS = ['width', 'clearance', 'via'] as const satisfies readonly (keyof NetClassRule)[];
 const MINIMUMS = ['width', 'clearance', 'viaDiameter', 'viaDrill'] as const satisfies readonly (keyof Minimums)[];
 
 /**
- * The rules of several layers in one: a later layer wins, leaf by leaf. Scalars and a `via` pair are replaced;
- * `allNetClasses`, `minimums` and each class of `netClasses` merge field by field.
+ * The rules of several layers in one: a later layer wins, leaf by leaf. Scalars, a `via` pair and each list of rules
+ * are replaced; `allNetClasses`, `minimums` and each class of `netClasses` merge field by field.
  */
 export function mergeRuleOptions(...layers: readonly (RuleOptions | undefined)[]): RuleOptions {
   return layers.reduce<RuleOptions>((a, b) => {
@@ -150,7 +159,7 @@ export function mergeRuleOptions(...layers: readonly (RuleOptions | undefined)[]
       names.map((name) => [name, overlay<NetClassRule>(CLASS_FIELDS, ruleNamed(a.netClasses, name), ruleNamed(b.netClasses, name)) ?? {}]),
     );
     return {
-      ...overlay<RuleOptions>(SCALARS, a, b),
+      ...overlay<RuleOptions>(REPLACED, a, b),
       ...(allNetClasses === undefined ? {} : { allNetClasses }),
       ...(netClasses === undefined ? {} : { netClasses }),
       ...(minimums === undefined ? {} : { minimums }),

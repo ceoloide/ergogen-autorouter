@@ -4,7 +4,7 @@ import { type Point, sqDist } from '../../src/geom/point.js';
 import { capsule } from '../../src/geom/shapes.js';
 import { type Board, EMPTY_WIRING, type NetId, type Wire, type Wiring } from '../../src/model/board.js';
 import { loadBoard } from '../../src/model/load.js';
-import { type AdvancedRuleOptions, resolveRules } from '../../src/model/rules.js';
+import { type RuleOptions, resolveRules } from '../../src/model/rules.js';
 import { buildAccess } from '../../src/router/access.js';
 import { cleanupWiring } from '../../src/router/cleanup.js';
 import { type RouterContext, createSearchScratch } from '../../src/router/context.js';
@@ -18,7 +18,7 @@ import { type RouteLimits, type RouteSession, createRouteSession } from '../../s
 import type { RoutedConnection, RoutedNet } from '../../src/router/routed.js';
 import { buildStaticMaps } from '../../src/router/static-maps.js';
 import { netConnectivity } from '../../src/verify/connectivity.js';
-import { verifyBoardWithConstraints } from '../../src/verify/verify.js';
+import { verifyBoard } from '../../src/verify/verify.js';
 import { netNamed } from '../fixtures/router/search/boards.js';
 import { readFixture } from '../helpers/fixtures.js';
 
@@ -53,7 +53,7 @@ const fixture = (name: string): Board => {
   return board;
 };
 
-const RULES: Readonly<Record<'usb-2l' | 'vias-4l' | 'congestion', AdvancedRuleOptions>> = {
+const RULES: Readonly<Record<'usb-2l' | 'vias-4l' | 'congestion', RuleOptions>> = {
   'usb-2l': { diffPairs: [{ name: 'USB', positive: 'D+', negative: 'D-', gapUm: 180, widthUm: 250, maxUncoupledLengthUm: 5000 }] },
   'vias-4l': {
     diffPairs: [
@@ -71,8 +71,8 @@ const RULES: Readonly<Record<'usb-2l' | 'vias-4l' | 'congestion', AdvancedRuleOp
 
 const limits: RouteLimits = { seed: DEFAULT_SEED, maxPasses: 100, effortLimit: Infinity, timeLimitMs: null, maxLatticeNodes: Infinity };
 
-async function routed(board: Board, advanced: AdvancedRuleOptions, routeLimits = limits): Promise<{ session: RouteSession; wiring: Wiring; conflicts: number }> {
-  const session = createRouteSession(board, resolveRules(board, {}, advanced), netConnectivity(board, EMPTY_WIRING), routeLimits);
+async function routed(board: Board, advanced: RuleOptions, routeLimits = limits): Promise<{ session: RouteSession; wiring: Wiring; conflicts: number }> {
+  const session = createRouteSession(board, resolveRules(board, advanced), netConnectivity(board, EMPTY_WIRING), routeLimits);
   let conflicts = 0;
   await session.run({ onProgress: (progress) => (conflicts = Math.max(conflicts, progress.conflicts)) });
   return { session, wiring: session.wiring(), conflicts };
@@ -81,8 +81,8 @@ async function routed(board: Board, advanced: AdvancedRuleOptions, routeLimits =
 const wiresOf = (wiring: Wiring, net: NetId): Wire[] => wiring.wires.filter((wire) => wire.net === net);
 
 /** The maps and the occupancy of the board on the lattice that a session routes on first, with these pads necked long. */
-function contextOf(board: Board, advanced: AdvancedRuleOptions, longNecks: ReadonlySet<number> = new Set()): RouterContext {
-  const rules = resolveRules(board, {}, advanced);
+function contextOf(board: Board, advanced: RuleOptions, longNecks: ReadonlySet<number> = new Set()): RouterContext {
+  const rules = resolveRules(board, advanced);
   const profiles = buildProfiles(board, rules);
   const lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes: Infinity });
   const maps = buildStaticMaps(board, rules, profiles, lattice);
@@ -137,7 +137,7 @@ const length = (wires: readonly Wire[]): number =>
 describe('profiles of differential pairs', () => {
   it('add a coupled probe for the wires and one for each shared via, which cover both nets of the pair', () => {
     const board = fixture('usb-2l');
-    const rules = resolveRules(board, {}, RULES['usb-2l']);
+    const rules = resolveRules(board, RULES['usb-2l']);
     const profiles = buildProfiles(board, rules);
     const [dp, dn, vbus] = [netNamed(board, 'D+'), netNamed(board, 'D-'), netNamed(board, 'VBUS')];
     expect(profiles.pairs).toHaveLength(1);
@@ -169,12 +169,12 @@ describe('profiles of differential pairs', () => {
 
   it('give the nets of a pair profiles of their own only if its gap is larger than their clearance', () => {
     const usb = fixture('usb-2l');
-    const usbProfiles = buildProfiles(usb, resolveRules(usb, {}, RULES['usb-2l']));
+    const usbProfiles = buildProfiles(usb, resolveRules(usb, RULES['usb-2l']));
     const [dp, dn, vbus, gnd] = ['D+', 'D-', 'VBUS', 'GND'].map((name) => usbProfiles.wireOf(netNamed(usb, name)));
     expect(new Set([dp, dn, vbus])).toHaveProperty('size', 3);
     expect(gnd).toBe(vbus);
     const congested = fixture('congestion');
-    const profiles = buildProfiles(congested, resolveRules(congested, {}, RULES.congestion));
+    const profiles = buildProfiles(congested, resolveRules(congested, RULES.congestion));
     expect(new Set(['S1', 'P1', 'N1', 'P2', 'N2', 'S2'].map((name) => profiles.wireOf(netNamed(congested, name))))).toEqual(new Set([0]));
     // Alike pairs share their coupled probes.
     expect(profiles.pairs.map(({ wire }) => wire)).toEqual([1, 1]);
@@ -184,7 +184,7 @@ describe('profiles of differential pairs', () => {
   it('are nothing with an empty list of pairs, down to every node of every map', () => {
     for (const name of ['usb-2l', 'vias-4l', 'congestion'] as const) {
       const board = fixture(name);
-      const [without, empty] = [resolveRules(board), resolveRules(board, {}, { diffPairs: [] })];
+      const [without, empty] = [resolveRules(board), resolveRules(board, { diffPairs: [] })];
       const [profiles, emptyProfiles] = [buildProfiles(board, without), buildProfiles(board, empty)];
       const ofNets = ({ wire, via, finest, pairs, wireOf, viasOf }: Profiles) => ({ wire, via, finest, pairs, nets: board.nets.map(({ id }) => [wireOf(id), viasOf(id)]) });
       expect(ofNets(emptyProfiles)).toEqual(ofNets(profiles));
@@ -228,7 +228,7 @@ describe('routing differential pairs as one', () => {
       const board = fixture(name);
       const advanced = RULES[name];
       const { wiring } = await routed(board, advanced);
-      const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+      const report = verifyBoard(board, wiring, advanced);
       expect(report.routerIntroduced).toEqual([]);
       expect(report.unrouted).toBe(0);
       expect(report.constraints).toEqual([]);
@@ -251,7 +251,7 @@ describe('routing differential pairs as one', () => {
     expect(Math.abs((lengthP ?? 0) - (lengthN ?? 0))).toBeLessThan(10_000);
     // Without the pair, the two nets go around the keepout too far apart to be coupled.
     const apart = (await routed(board, {})).wiring;
-    const report = verifyBoardWithConstraints(board, apart, {}, RULES['usb-2l']);
+    const report = verifyBoard(board, apart, RULES['usb-2l']);
     expect(report.unrouted).toBe(0);
     expect(report.constraints.map(({ kind }) => kind)).toEqual(['diff-pair-uncoupled']);
   }, 30_000);
@@ -321,7 +321,7 @@ describe('a coupled pair is one', () => {
         const isDropped = legs.includes(net);
         for (const leg of legs) expect([...wiresOf(after, leg), ...after.vias.filter((via) => via.net === leg)].length === 0).toBe(isDropped);
       }
-      expect(verifyBoardWithConstraints(board, after, {}, RULES[name]).unrouted).toBe(2);
+      expect(verifyBoard(board, after, RULES[name]).unrouted).toBe(2);
     }
   }, 30_000);
 
@@ -329,7 +329,7 @@ describe('a coupled pair is one', () => {
     const board = fixture('congestion');
     const advanced = RULES.congestion;
     const { wiring } = await routed(board, advanced, { ...limits, maxPasses: 1 });
-    const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    const report = verifyBoard(board, wiring, advanced);
     expect(report.routerIntroduced).toEqual([]);
     // Something was ripped, but never one net of a pair alone.
     expect(report.unrouted).toBeGreaterThan(0);
@@ -369,7 +369,7 @@ describe('cleanup with the width of a differential pair', () => {
 });
 
 describe('the escapes of a coupled pair', () => {
-  const INTERLEAVED: AdvancedRuleOptions = {
+  const INTERLEAVED: RuleOptions = {
     diffPairs: [
       { positive: 'P1', negative: 'N1', gapUm: 200, maxUncoupledLengthUm: 10000 },
       { positive: 'P2', negative: 'N2', gapUm: 200, maxUncoupledLengthUm: 10000 },
@@ -409,7 +409,7 @@ describe('the escapes of a coupled pair', () => {
     const board = fixture('interleaved');
     const { wiring, conflicts } = await routed(board, INTERLEAVED);
     expect(conflicts).toBeGreaterThan(0);
-    const report = verifyBoardWithConstraints(board, wiring, {}, INTERLEAVED);
+    const report = verifyBoard(board, wiring, INTERLEAVED);
     expect([report.unrouted, report.routerIntroduced, report.constraints]).toEqual([0, [], []]);
   }, 120_000);
 });
@@ -417,9 +417,9 @@ describe('the escapes of a coupled pair', () => {
 describe('the gap of a differential pair', () => {
   it('is kept by a net that is routed on its own from the input wire of its partner', async () => {
     const board = fixture('partner-wire');
-    const advanced: AdvancedRuleOptions = { diffPairs: [{ positive: 'P', negative: 'N', gapUm: 800 }] };
+    const advanced: RuleOptions = { diffPairs: [{ positive: 'P', negative: 'N', gapUm: 800 }] };
     const { wiring } = await routed(board, advanced);
-    const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    const report = verifyBoard(board, wiring, advanced);
     expect([report.unrouted, report.routerIntroduced]).toEqual([0, []]);
     expect(closest({ wires: [...wiring.wires, ...board.wiring.wires], vias: [] }, netNamed(board, 'P'), netNamed(board, 'N'))).toBeGreaterThanOrEqual(8000);
   }, 30_000);
@@ -495,8 +495,8 @@ describe('a conflict of a coupled pair', () => {
 describe('a coupled pair after regions were refined', () => {
   it('is ripped whole when a wire of either net is dropped', async () => {
     const board = fixture('refine');
-    const advanced: AdvancedRuleOptions = { diffPairs: [{ positive: 'DP', negative: 'DN', gapUm: 250, maxUncoupledLengthUm: 5000 }] };
-    const rules = resolveRules(board, {}, advanced);
+    const advanced: RuleOptions = { diffPairs: [{ positive: 'DP', negative: 'DN', gapUm: 250, maxUncoupledLengthUm: 5000 }] };
+    const rules = resolveRules(board, advanced);
     const connectivityOf = (derived: Board) => netConnectivity(derived, EMPTY_WIRING);
     const maxLatticeNodes = 250_000;
     const session = createRouteSession(board, rules, connectivityOf(board), { ...limits, maxLatticeNodes }, { connectivityOf });
@@ -504,13 +504,13 @@ describe('a coupled pair after regions were refined', () => {
     const wiring = session.wiring();
     // P is only routed on a lattice over the region of the pocket, which is finer than that of the whole board.
     expect(session.pitch).toBeLessThan(buildLattice(board, buildProfiles(board, rules), { k: 4, maxLatticeNodes }).pitch);
-    const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    const report = verifyBoard(board, wiring, advanced);
     expect([report.unrouted, report.routerIntroduced, report.constraints]).toEqual([0, [], []]);
     const [dp, dn] = [netNamed(board, 'DP'), netNamed(board, 'DN')];
     expect(session.drop([{ kind: 'wire', index: wiring.wires.findIndex(({ net }) => net === dp) }])).toBe(2);
     const after = session.wiring();
     expect([dp, dn].map((net) => wiresOf(after, net).length)).toEqual([0, 0]);
-    expect(verifyBoardWithConstraints(board, after, {}, advanced).unrouted).toBe(2);
+    expect(verifyBoard(board, after, advanced).unrouted).toBe(2);
   }, 60_000);
 
   it.each([
@@ -518,8 +518,8 @@ describe('a coupled pair after regions were refined', () => {
     { name: 'half-inside', when: 'only one of its nets is inside the region of the net that refining routes, which lifts neither' },
   ])('stays coupled and is ripped whole when $when', async ({ name }) => {
     const board = fixture(name);
-    const advanced: AdvancedRuleOptions = { diffPairs: [{ positive: 'DP', negative: 'DN', gapUm: 250, maxUncoupledLengthUm: 5000 }] };
-    const rules = resolveRules(board, {}, advanced);
+    const advanced: RuleOptions = { diffPairs: [{ positive: 'DP', negative: 'DN', gapUm: 250, maxUncoupledLengthUm: 5000 }] };
+    const rules = resolveRules(board, advanced);
     const connectivityOf = (derived: Board) => netConnectivity(derived, EMPTY_WIRING);
     const maxLatticeNodes = 250_000;
     const session = createRouteSession(board, rules, connectivityOf(board), { ...limits, maxLatticeNodes }, { connectivityOf });
@@ -527,12 +527,12 @@ describe('a coupled pair after regions were refined', () => {
     const wiring = session.wiring();
     // P is only routed on a lattice over the region of the pocket, with R lifted out of its way.
     expect(session.pitch).toBeLessThan(buildLattice(board, buildProfiles(board, rules), { k: 4, maxLatticeNodes }).pitch);
-    const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    const report = verifyBoard(board, wiring, advanced);
     expect([report.unrouted, report.routerIntroduced, report.constraints]).toEqual([0, [], []]);
     const [dp, dn] = [netNamed(board, 'DP'), netNamed(board, 'DN')];
     expect(session.drop([{ kind: 'wire', index: wiring.wires.findIndex(({ net }) => net === dp) }])).toBe(2);
     const after = session.wiring();
     expect([dp, dn].map((net) => wiresOf(after, net).length)).toEqual([0, 0]);
-    expect(verifyBoardWithConstraints(board, after, {}, advanced).unrouted).toBe(2);
+    expect(verifyBoard(board, after, advanced).unrouted).toBe(2);
   }, 60_000);
 });

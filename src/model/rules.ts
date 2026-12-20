@@ -26,6 +26,16 @@ export interface RuleOptions {
    * via from the DSN is only known if its padstack name carries it.
    */
   minimums?: { width?: number; clearance?: number; viaDiameter?: number; viaDrill?: number };
+  /** Creepage distances between groups of nets. Default: none. */
+  creepageRules?: readonly CreepageRule[];
+  /** Nets routed as coupled pairs. Default: none. */
+  diffPairs?: readonly DiffPairRule[];
+  /** Bounds on the lengths of nets, which the router meets by lengthening wires where there is room. Default: none. */
+  lengthRules?: readonly LengthRule[];
+  /** Nets whose lengths the router equalises by lengthening wires where there is room. Default: none. */
+  matchGroups?: readonly MatchGroupRule[];
+  /** Whether two vias whose spans share no layer may stand at one point. Default: true. */
+  allowStackedVias?: boolean;
 }
 
 /** Copper of `netsA` and copper of `netsB` keep `clearanceUm` apart over the board surface, around slots. */
@@ -66,16 +76,6 @@ export interface MatchGroupRule {
   readonly nets: readonly string[];
   readonly toleranceUm: number;
   readonly targetUm?: number;
-}
-
-/** The rules of M8, in µm. Internal until they join `RuleOptions`. */
-export interface AdvancedRuleOptions {
-  creepageRules?: readonly CreepageRule[];
-  diffPairs?: readonly DiffPairRule[];
-  lengthRules?: readonly LengthRule[];
-  matchGroups?: readonly MatchGroupRule[];
-  /** Whether two vias whose spans share no layer may stand at one point. Default: true. */
-  allowStackedVias?: boolean;
 }
 
 /** A `CreepageRule` in units, by net id. */
@@ -146,7 +146,7 @@ const isSmdPad = (item: ClearanceItem): boolean => item.kind === 'pad' && item.s
  * a net or pin that the board does not have, gives a length that is negative or a width that is not positive, or puts
  * a net into two differential pairs or into both sides of one.
  */
-export function resolveRules(board: Board, options: RuleOptions = {}, advanced: AdvancedRuleOptions = {}): Rules {
+export function resolveRules(board: Board, options: RuleOptions = {}): Rules {
   const { clearance: defaultClearance, smdSmdClearance } = board.defaults;
   const classOf = (net: NetId): NetClass => {
     const found = board.classes[board.nets[net]?.classId ?? -1];
@@ -160,7 +160,7 @@ export function resolveRules(board: Board, options: RuleOptions = {}, advanced: 
   const neck = override(options.minNeckWidth);
   const neckFloor = override(options.minimums?.width);
   const neckOf = (net: NetId): number => neck ?? Math.min(umToUnits(DEFAULT_MIN_NECK_WIDTH_UM), classOf(net).width);
-  const { creepageRules, diffPairs, lengthRules, matchGroups, pairWidths } = resolveAdvanced(board, advanced);
+  const { creepageRules, diffPairs, lengthRules, matchGroups, pairWidths } = resolveAdvanced(board, options);
   const outer = (layer: LayerId): boolean => layer === 0 || layer === board.layers.length - 1;
 
   return {
@@ -186,7 +186,7 @@ export function resolveRules(board: Board, options: RuleOptions = {}, advanced: 
       }
       return required;
     },
-    allowStackedVias: advanced.allowStackedVias ?? true,
+    allowStackedVias: options.allowStackedVias ?? true,
     creepageRules,
     diffPairs,
     lengthRules,
@@ -194,7 +194,7 @@ export function resolveRules(board: Board, options: RuleOptions = {}, advanced: 
   };
 }
 
-function resolveAdvanced(board: Board, advanced: AdvancedRuleOptions) {
+function resolveAdvanced(board: Board, options: RuleOptions) {
   const netIds = new Map(board.nets.map(({ name, id }) => [name, id]));
   const netOf = (name: string, path: string): NetId => {
     const id = netIds.get(name);
@@ -208,7 +208,7 @@ function resolveAdvanced(board: Board, advanced: AdvancedRuleOptions) {
     return pad.id;
   };
 
-  const creepageRules = (advanced.creepageRules ?? []).map((rule, index): ResolvedCreepageRule => {
+  const creepageRules = (options.creepageRules ?? []).map((rule, index): ResolvedCreepageRule => {
     const path = `creepageRules[${index}]`;
     return {
       netsA: new Set(rule.netsA.map((name) => netOf(name, path))),
@@ -220,7 +220,7 @@ function resolveAdvanced(board: Board, advanced: AdvancedRuleOptions) {
 
   const pairWidths = new Map<NetId, number>();
   const paired = new Set<NetId>();
-  const diffPairs = (advanced.diffPairs ?? []).map((rule, index): ResolvedDiffPair => {
+  const diffPairs = (options.diffPairs ?? []).map((rule, index): ResolvedDiffPair => {
     const path = `diffPairs[${index}]`;
     const legs = [netOf(rule.positive, path), netOf(rule.negative, path)] as const;
     const width = optionalLengthOf(rule.widthUm, `${path}.widthUm`);
@@ -241,7 +241,7 @@ function resolveAdvanced(board: Board, advanced: AdvancedRuleOptions) {
     };
   });
 
-  const lengthRules = (advanced.lengthRules ?? []).map((rule, index): ResolvedLengthRule => {
+  const lengthRules = (options.lengthRules ?? []).map((rule, index): ResolvedLengthRule => {
     const path = `lengthRules[${index}]`;
     const net = netOf(rule.net, path);
     return {
@@ -253,7 +253,7 @@ function resolveAdvanced(board: Board, advanced: AdvancedRuleOptions) {
     };
   });
 
-  const matchGroups = (advanced.matchGroups ?? []).map((rule, index): ResolvedMatchGroup => {
+  const matchGroups = (options.matchGroups ?? []).map((rule, index): ResolvedMatchGroup => {
     const path = `matchGroups[${index}]`;
     return {
       name: rule.name,

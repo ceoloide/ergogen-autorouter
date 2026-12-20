@@ -44,6 +44,8 @@ export interface VerifyReport {
   /** The violations that involve at least one item of origin `router`, and `input-changed`. */
   readonly routerIntroduced: readonly Violation[];
   readonly preExisting: readonly Violation[];
+  /** The lengths and skews of the routing that miss the targets of the rule options. Not violations. */
+  readonly constraints: readonly ConstraintIssue[];
 }
 
 /** A routed length or skew that misses its target. Not a violation: nothing is ripped up for it. */
@@ -60,6 +62,3 @@ export interface ConstraintIssue {
   /** The match group, or the named differential pair. */
   readonly group?: string;
 }
-
-/** A report with the constraints of the advanced rules. Internal until they join `VerifyReport`. */
-export type VerifyResult = VerifyReport & { readonly constraints: readonly ConstraintIssue[] };

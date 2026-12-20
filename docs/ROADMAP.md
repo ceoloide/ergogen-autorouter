@@ -1606,6 +1606,24 @@ export function applySesToKicadPcb(pcbText: string, sesText: string): string;
 
 **Goal.** Placeholder for the final phase. At entry, run a `dispatch` plan pass and replace this issue with PR-sized issues, in this order: more than 4 layers, then Tier S, then differential pairs, length matching, creepage, blind/buried vias.
 
+**Status: done (M8 closed).** The re-plan replaced this issue with T27a–T27k, and all of them have landed:
+
+| ID | Slug | Pull request |
+|---|---|---|
+| T27a | multilayer-gt4 | #111 |
+| T27b | bench-tier-s-sets-and-cli | #110 |
+| T27c | gcp-bench-m8-extensions | outside this repository (#101) |
+| T27d | tier-s-scaling | #114 |
+| T27e | blind-buried-model-verify | #112 |
+| T27f | blind-buried-router | #116 |
+| T27g | advanced-rules-model-verify | #113 |
+| T27h | creepage-router | #117 |
+| T27i | diff-pair-router | #118 |
+| T27j | meander-length-matching | #115 |
+| T27k | m8-integration-gate | the pull request that closes #109 |
+
+Exit evidence (T27k), all with `--router=ergogen --deterministic`: `parity` 996 of 996 clean with 0 `internal-legality`; `deferred-clean` 28 of 28 boards outside `bench/deferred-ledger.json` clean over two runs with identical SES (`kitspace_dropbot-front-panel` in the retry lane, effort limit 1.2e9 and 5400 s), which with its 4 approved entries meets the 32 of 32 gate; `tier-s-beat` (report only, 1200 s per board) 30 of 44 clean; both Corney Island boards clean (`--repeat 2 --via-worker`) and through the KiCad 10.0.9 DRC gate with 0 unconnected items and 0 new violations; `canary` 86 of 86. The advanced rules are public, additive options of `RuleOptions` since 0.1.0 (ARCHITECTURE §3.6, README).
+
 **Files owned:** none
 
 **Exported contracts**

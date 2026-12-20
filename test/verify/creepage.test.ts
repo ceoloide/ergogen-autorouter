@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { region } from '../../src/geom/shapes.js';
-import { type Board, EMPTY_WIRING, type Wiring } from '../../src/model/board.js';
+import type { Board, Wiring } from '../../src/model/board.js';
 import type { Violation } from '../../src/verify/report.js';
-import { verifyBoard, verifyBoardWithConstraints } from '../../src/verify/verify.js';
+import { verifyBoard } from '../../src/verify/verify.js';
 import { LV_WIRE, fixtureBoard, withoutSlot } from '../fixtures/advanced-rules/board.js';
 
 const board = fixtureBoard();
@@ -19,7 +19,7 @@ const describeAll = (violations: readonly Violation[]): string[] =>
     .map(({ a, b, layer, gap = NaN, required }) => `${a.kind}${a.index} ${b?.kind}${b?.index} layer ${layer}: ${Number((gap / 10).toFixed(6))} < ${required}`);
 
 function check(on: Board, clearanceUm: number, routed: Wiring = ROUTED): { router: string[]; input: string[] } {
-  const report = verifyBoardWithConstraints(on, routed, undefined, creepage(clearanceUm));
+  const report = verifyBoard(on, routed, creepage(clearanceUm));
   expect(report.constraints).toEqual([]);
   return { router: describeAll(report.routerIntroduced), input: describeAll(report.preExisting) };
 }
@@ -52,19 +52,11 @@ describe('creepage', () => {
   it('is measured on the shared layer only, also when every layer is under the rule', () => {
     const onBack: Wiring = { wires: [{ ...LV_WIRE, layer: 1 }], vias: [] };
     expect(check(board, 7600.1, onBack).router).toEqual([]);
-    const report = verifyBoardWithConstraints(board, onBack, undefined, creepage(7600.1, false));
+    const report = verifyBoard(board, onBack, creepage(7600.1, false));
     expect(describeAll(report.routerIntroduced)).toEqual([]);
   });
 
-  it('is not checked without a rule, nor by verifyBoard', () => {
-    expect(describeAll(verifyBoardWithConstraints(withoutSlot(board), ROUTED).routerIntroduced)).toEqual([]);
+  it('is not checked without a rule', () => {
     expect(describeAll(verifyBoard(withoutSlot(board), ROUTED).routerIntroduced)).toEqual([]);
-  });
-
-  it('leaves the frozen report shape of verifyBoard unchanged', () => {
-    const { constraints, ...rest } = verifyBoardWithConstraints(board, ROUTED);
-    expect(constraints).toEqual([]);
-    expect(verifyBoard(board, ROUTED)).toStrictEqual(rest);
-    expect(Object.keys(verifyBoard(board, EMPTY_WIRING)).sort()).toEqual(['nets', 'preExisting', 'routerIntroduced', 'unrouted']);
   });
 });

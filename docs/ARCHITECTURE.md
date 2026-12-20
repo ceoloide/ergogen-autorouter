@@ -427,7 +427,16 @@ interface RuleOptions {
   allNetClasses?: NetClassRule  // M7: every class, and copper without a net
   netClasses?: Readonly<Record<string, NetClassRule>>   // M7: by DSN class name; wins field by field
   minimums?: { width?: number; clearance?: number; viaDiameter?: number; viaDrill?: number }   // M7: floors
+  creepageRules?: readonly CreepageRule[]     // M8 (0.1.0): surface distances between groups of nets
+  diffPairs?: readonly DiffPairRule[]         // M8: nets routed as coupled pairs
+  lengthRules?: readonly LengthRule[]         // M8: length bounds, met by meanders where there is room
+  matchGroups?: readonly MatchGroupRule[]     // M8: equal lengths, met by meanders where there is room
+  allowStackedVias?: boolean                  // M8: vias with disjoint spans at one point; default true
 }
+interface CreepageRule   { netsA: readonly string[]; netsB: readonly string[]; clearanceUm: number; outerLayersOnly?: boolean }   // default: F and B only
+interface DiffPairRule   { name?: string; positive: string; negative: string; gapUm: number; widthUm?: number; maxUncoupledLengthUm?: number; maxSkewUm?: number }
+interface LengthRule     { net: string; minUm?: number; maxUm?: number; fromPin?: { ref: string; pin: string }; toPin?: { ref: string; pin: string } }
+interface MatchGroupRule { name: string; nets: readonly string[]; toleranceUm: number; targetUm?: number }   // default target: the longest net
 interface AutorouteOptions extends RuleOptions {
   seed?: number                 // default 1
   maxPasses?: number            // deterministic stop
@@ -442,13 +451,22 @@ interface AutorouteResult {
   ses: string
   status: 'complete' | 'partial'
   stoppedBy: 'converged' | 'passes' | 'effort' | 'time'
-  report: VerifyReport          // unrouted, routerIntroduced[], preExisting[]
+  report: VerifyReport          // unrouted, nets[], routerIntroduced[], preExisting[], constraints[]
   diagnostics: Diagnostic[]
   stats: { passes: number; expansions: number; pitchNm: number }
+}
+interface ConstraintIssue {     // M8: a length or skew that misses its target; never a violation
+  kind: ConstraintKind          // 'length-min' | 'length-max' | 'length-match' | 'diff-pair-skew' | 'diff-pair-uncoupled'
+  nets: readonly number[]
+  actualUm: number
+  targetUm: number
+  toleranceUm?: number          // length-match
+  group?: string                // the match group, or the named pair
 }
 ```
 
 - **One rule set.** The router and both verify functions take the same `RuleOptions`. The M7 fields rewrite the `Board` once, in `loadBoard(dsn, options)`, so every reader of class rules sees them; with none of them set the `Board` is the same object and every Phase 1 result is byte-identical. `minimums.width` also floors `minNeckWidth` in `resolveRules`.
+- **Advanced rules (M8, 0.1.0).** All five fields are optional and additive: with none of them set every result is byte-identical to 0.0.1, and every 0.0.1 caller compiles unchanged. They name nets and pins of the DSN; one that the board does not have is a `RangeError`. The advanced rules are typed options only; no DSN grammar carries them (see `docs/ROADMAP.md`). Creepage and the diff-pair gap are geometric: a breach is a `'creepage'` or `'diff-pair-gap'` violation, which the router never introduces. Lengths and skews are targets: `RouteSession.wiring()` runs `tuneLengths` after `cleanupWiring`, which adds 45° lobes where there is legal room, and what it cannot meet is a `length-unmet` or `skew-unmet` warning plus an entry of `VerifyReport.constraints`. The drop loop of `autoroute` reacts to `routerIntroduced` only, never to `constraints`; `session.drop()` maps a lengthened wire back to its connection, and the next `wiring()` tunes the rest again. `status` depends on `unrouted` only. `mergeRuleOptions` replaces each list of advanced rules as a whole.
 - **Layer directions.** `layerDirections` adds an integer surcharge to the base cost of a lattice move across the preferred axis. It never changes legality, the verifier ignores it, and without it the search is unchanged.
 - **Determinism.** The result is a pure function of (DSN text, options, library version) whenever `stoppedBy` is not `time`. Progress cadence and yielding never affect results.
 - **Cancellation.** The loop yields on a time slice and checks `signal` at each yield. Abort rejects with a `DOMException` named `AbortError`.

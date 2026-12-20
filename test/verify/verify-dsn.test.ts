@@ -26,7 +26,7 @@ describe('verifyDsn', () => {
       { net: 0, components: [{ pads: [0, 1], planes: [], inputWires: [0], inputVias: [], routedWires: [], routedVias: [] }], unrouted: 0 },
     ];
     const violations: Violation[] = [];
-    expect(closed).toEqual({ unrouted: 0, nets, routerIntroduced: violations, preExisting: violations });
+    expect(closed).toEqual({ unrouted: 0, nets, routerIntroduced: violations, preExisting: violations, constraints: [] });
   });
 
   it.each([

@@ -8,6 +8,7 @@ import { type Clock, startClock } from './clock.js';
 import { type Axis, type RouterContext, type SearchScratch, createSearchScratch } from './context.js';
 import { type CoupledResult, type CoupledRouter, type CoupledTask, coupledTask, createCoupledRouter } from './diff-pair.js';
 import { type Lattice, buildLattice, pitchFor } from './lattice.js';
+import { type MeanderResult, tuneLengths } from './meander.js';
 import { conflictsOf, crowdedPadsOf, negotiatedCost, pressureOf, recordConflict } from './negotiate.js';
 import { netOrder } from './net-order.js';
 import { createOccupancy } from './occupancy.js';
@@ -87,20 +88,24 @@ export interface RouteSession {
    * Rejects with a `DOMException` named `AbortError` if the signal is aborted.
    */
   run(hooks: RouteHooks): Promise<{ stoppedBy: StoppedBy; passes: number; expansions: number }>;
-  /** The router copper after `cleanupWiring`, in an order that depends on the connections only. */
+  /**
+   * The router copper after `cleanupWiring`, in an order that depends on the connections only, with its wires lengthened
+   * by `tuneLengths` where the rules ask for it.
+   */
   wiring(): Wiring;
   /**
    * Rips every connection that owns one of the items, and the other net of a coupled differential pair with either of
    * its nets, and returns how many it ripped. The items are indices into the result of the last call of `wiring`. A
    * connection owns a wire if their centre lines overlap over some length, and a via if it has one of the same padstack
-   * at the same point. For an item without an owner, every connection of its net is ripped.
-   * Throws `RangeError` for an item that does not exist.
+   * at the same point; a wire that `tuneLengths` lengthened is owned as it was before. For an item without an owner,
+   * every connection of its net is ripped. Throws `RangeError` for an item that does not exist.
    */
   drop(items: readonly { readonly kind: 'wire' | 'via'; readonly index: number }[]): number;
   /** The copper of each routed connection before `cleanupWiring`, by net id and then in the order of the connections. */
   copper(): readonly SessionCopper[];
   /** Of the lattice, in units, or of the finest lattice of a region that `run` refined. `run` can change it. */
   readonly pitch: number;
+  /** The warnings of `tuneLengths` in the last call of `wiring`. */
   readonly diagnostics: readonly Diagnostic[];
 }
 
@@ -229,7 +234,9 @@ export function createRouteSession(
   const batchWiring = (all: readonly Batch[]): Wiring => all.reduce(appendBatch, EMPTY_WIRING);
   /** A via can connect several planes at once, so the number of connections that were made does not tell. */
   const countMissing = (): number => [...toRoute.values()].reduce((sum, { net, unrouted }) => sum + (routed.get(net)?.missing ?? unrouted), 0);
-  let lastWiring = EMPTY_WIRING;
+  /** The router copper of the last call of `wiring` before `tuneLengths`, and the result of `tuneLengths` on it. */
+  let lastCleaned = EMPTY_WIRING;
+  let lastTuned: MeanderResult = { wiring: EMPTY_WIRING, diagnostics: [], sourceWireIndex: [] };
   /** The copper of the whole board, then of each region, once the session has refined regions. Nothing is then routed. */
   let batches: Batch[] | null = null;
   /** Of the nets of `toRoute`, those that are fully connected after the regions were refined. */
@@ -567,15 +574,18 @@ export function createRouteSession(
   return {
     run,
     wiring: () => {
-      if (batches !== null) lastWiring = batchWiring(batches);
-      else lastWiring = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]), widthOf);
-      return lastWiring;
+      if (batches !== null) lastCleaned = batchWiring(batches);
+      else lastCleaned = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]), widthOf);
+      lastTuned = tuneLengths(board, rules, lastCleaned);
+      return lastTuned.wiring;
     },
     drop: (items) => {
       if (items.length === 0) return 0;
+      // Ownership is decided on the copper before `tuneLengths`, whose lobes no connection has.
+      const cleanedItems = items.map((item) => sourceItem(lastTuned, item));
       if (batches !== null) {
         const all = batches.flat();
-        const owners = new Set(items.flatMap((item) => ownedBy(all, lastWiring, item, (copper) => copper.wiring)));
+        const owners = new Set(cleanedItems.flatMap((item) => ownedBy(all, lastCleaned, item, (copper) => copper.wiring)));
         const ripped = withPartners(all, owners, ({ coupled }) => coupled);
         batches = batches.map((batch) => batch.filter((copper) => !ripped.has(copper)));
         return ripped.size;
@@ -583,14 +593,16 @@ export function createRouteSession(
       const context = prepare();
       // The owners of all items are found before any of them is ripped.
       const connections = [...routed.values()].flatMap(({ net, connections }) => connections.map((connection) => ({ net, connection })));
-      const ripped = new Set(items.flatMap((item) => ownedBy(connections, lastWiring, item, ({ net, connection }) => copperOf(context, { net, connections: [connection] }))));
+      const ripped = new Set(cleanedItems.flatMap((item) => ownedBy(connections, lastCleaned, item, ({ net, connection }) => copperOf(context, { net, connections: [connection] }))));
       return rip(context, new Set([...ripped].map(({ connection }) => connection)));
     },
     copper: connectionCopper,
     get pitch() {
       return batches === null ? lattice.pitch : Math.min(lattice.pitch, refinedPitch);
     },
-    diagnostics: [],
+    get diagnostics() {
+      return lastTuned.diagnostics;
+    },
   };
 }
 
@@ -619,6 +631,19 @@ function withPartners<T>(all: readonly T[], items: ReadonlySet<T>, routeOf: (ite
     return route !== undefined && routes.has(route);
   };
   return new Set([...items, ...all.filter(isPartner)]);
+}
+
+/**
+ * The item of the wiring that `tuneLengths` was given for an item of its result. Throws `RangeError` for an item that
+ * the result does not have.
+ */
+function sourceItem(
+  { wiring, sourceWireIndex }: MeanderResult,
+  item: { readonly kind: 'wire' | 'via'; readonly index: number },
+): { readonly kind: 'wire' | 'via'; readonly index: number } {
+  const index = item.kind === 'wire' ? sourceWireIndex[item.index] : wiring.vias[item.index] === undefined ? undefined : item.index;
+  if (index === undefined) throw new RangeError(`the last wiring has no ${item.kind} ${item.index}`);
+  return { kind: item.kind, index };
 }
 
 /**
