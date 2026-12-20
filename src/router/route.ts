@@ -15,7 +15,7 @@ import { buildProfiles } from './profiles.js';
 import { type CoupledRoute, type RoutedConnection, type RoutedNet, copperOf, toWiring } from './routed.js';
 import { type CostModel, searchPath } from './search.js';
 import { type StaticMaps, buildStaticMaps } from './static-maps.js';
-import { type Batch, type ConnectionCopper, REGION_FINENESS, appendBatch, batchWiring, buildSubLattice, netsInside, netsNear, ownersOf, unroutedClusters, withFrozen } from './sublattice.js';
+import { type ConnectionCopper, REGION_FINENESS, buildSubLattice, joinedCopper, netsInside, netsNear, ownersOf, unroutedClusters, withFrozen } from './sublattice.js';
 import { type Remainder, fixedEndpoints, growTree } from './tree.js';
 
 export interface RouteProgress {
@@ -62,6 +62,14 @@ interface Attempt {
 
 type StoppedBy = 'converged' | 'passes' | 'effort' | 'time';
 
+/** The copper of one routed connection, and the coupled pair that it is of, if any: ripping either net rips both. */
+export interface SessionCopper extends ConnectionCopper {
+  readonly coupled?: CoupledRoute;
+}
+
+/** The connections that one lattice routed: those of the whole board, or of one region. */
+type Batch = readonly SessionCopper[];
+
 export interface RouteSession {
   /**
    * Reroutes nets in conflict at an increasing price. If the first reroute on a multilayer board stalls and
@@ -90,7 +98,7 @@ export interface RouteSession {
    */
   drop(items: readonly { readonly kind: 'wire' | 'via'; readonly index: number }[]): number;
   /** The copper of each routed connection before `cleanupWiring`, by net id and then in the order of the connections. */
-  copper(): readonly ConnectionCopper[];
+  copper(): readonly SessionCopper[];
   /** Of the lattice, in units, or of the finest lattice of a region that `run` refined. `run` can change it. */
   readonly pitch: number;
   readonly diagnostics: readonly Diagnostic[];
@@ -145,6 +153,12 @@ export function createRouteSession(
     prepared = { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access), scratch, directions };
     return prepared;
   };
+  /** Made for the context, and let go with it. */
+  let coupled: { readonly context: RouterContext; readonly router: CoupledRouter } | undefined;
+  const coupledRouterOf = (context: RouterContext): CoupledRouter => {
+    if (coupled?.context !== context) coupled = { context, router: createCoupledRouter(context) };
+    return coupled.router;
+  };
 
   /** What `occupancy` counts. */
   const routed = new Map<NetId, RoutedTree>();
@@ -157,9 +171,8 @@ export function createRouteSession(
   };
   /** Rips the connections, and the other net of each coupled pair among them. Returns how many it ripped. */
   const rip = (context: RouterContext, ripped: ReadonlySet<RoutedConnection>): number => {
-    const routes = new Set([...ripped].flatMap(({ coupled }) => (coupled === undefined ? [] : [coupled.route])));
-    const partners = [...routed.values()].flatMap(({ connections }) => connections.filter(({ coupled }) => coupled !== undefined && routes.has(coupled.route)));
-    const all = routes.size === 0 ? ripped : new Set([...ripped, ...partners]);
+    const connections = [...routed.values()].flatMap((tree) => tree.connections);
+    const all = withPartners(connections, ripped, ({ coupled }) => coupled?.route);
     for (const id of new Set([...all].map(({ net }) => net))) {
       const { connections = [], missing = 0, cutOff = [] } = routed.get(id) ?? {};
       const kept = connections.filter((connection) => !all.has(connection));
@@ -177,7 +190,7 @@ export function createRouteSession(
   /** Goes on with another lattice and other long necks, and with these nets, which must be routed with them. */
   const moveTo = (other: Pick<Attempt, 'lattice' | 'longNecks'>, nets: readonly RoutedTree[]): void => {
     ({ lattice, longNecks } = other);
-    prepared = undefined;
+    [prepared, coupled] = [undefined, undefined];
     routed.clear();
     for (const tree of nets) setRouted(prepare(), tree);
   };
@@ -205,12 +218,15 @@ export function createRouteSession(
     const task = coupledTask(pair, board, toRoute.get(pair.positive), toRoute.get(pair.negative));
     if (task !== null) for (const net of [pair.positive, pair.negative]) coupledTasks.set(net, task);
   }
-  /** Made for the context, and kept as long as it is used. */
-  let coupled: { readonly context: RouterContext; readonly router: CoupledRouter } | undefined;
-  const coupledRouterOf = (context: RouterContext): CoupledRouter => {
-    if (coupled?.context !== context) coupled = { context, router: createCoupledRouter(context) };
-    return coupled.router;
+  /** The width of the wires of a net in `cleanupWiring`, which honours that of its differential pair. */
+  const widthOf = (net: NetId): number => rules.wireWidth(net);
+  /** As `appendBatch` of `sublattice.ts`, with `widthOf`. */
+  const appendBatch = (frozen: Wiring, batch: Batch): Wiring => {
+    const cleaned = cleanupWiring(withFrozen(board, frozen), joinedCopper(batch.map(({ wiring }) => wiring)), widthOf);
+    return { wires: [...frozen.wires, ...cleaned.wires], vias: [...frozen.vias, ...cleaned.vias] };
   };
+  /** As `batchWiring` of `sublattice.ts`, with `widthOf`. */
+  const batchWiring = (all: readonly Batch[]): Wiring => all.reduce(appendBatch, EMPTY_WIRING);
   /** A via can connect several planes at once, so the number of connections that were made does not tell. */
   const countMissing = (): number => [...toRoute.values()].reduce((sum, { net, unrouted }) => sum + (routed.get(net)?.missing ?? unrouted), 0);
   let lastWiring = EMPTY_WIRING;
@@ -219,13 +235,19 @@ export function createRouteSession(
   /** Of the nets of `toRoute`, those that are fully connected after the regions were refined. */
   let refinedRouted = 0;
   let refinedPitch = Infinity;
-  const connectionCopper = (): ConnectionCopper[] => {
+  const connectionCopper = (): SessionCopper[] => {
     if (batches !== null) return batches.flat();
     if (routed.size === 0) return [];
     const context = prepare();
     return [...routed.values()]
       .sort((a, b) => a.net - b.net)
-      .flatMap(({ net, connections }) => connections.map((connection) => ({ net, wiring: copperOf(context, { net, connections: [connection] }) })));
+      .flatMap(({ net, connections }) =>
+        connections.map((connection) => ({
+          net,
+          wiring: copperOf(context, { net, connections: [connection] }),
+          ...(connection.coupled === undefined ? {} : { coupled: connection.coupled.route }),
+        })),
+      );
   };
   /**
    * Whether regions may be refined: when the session routes the whole board, can tell connectivity, and the finest
@@ -444,9 +466,9 @@ export function createRouteSession(
       /** The same array as `batches`. */
       const kept: Batch[] = [connectionCopper()];
       batches = kept;
-      [prepared, lasting] = [undefined, undefined];
+      [prepared, lasting, coupled] = [undefined, undefined, undefined];
       routed.clear();
-      let frozen = batchWiring(board, kept);
+      let frozen = batchWiring(kept);
       let derived = withFrozen(board, frozen);
       let outcome = stoppedBy;
       // The finest lattice over a region that has fewer nodes than allowed, if it is finer than that of the whole board.
@@ -457,7 +479,7 @@ export function createRouteSession(
       const missingOn = (nets: ReadonlySet<NetId>): NetConnectivity[] => unroutedOn(derived).filter(({ net }) => nets.has(net));
       const countUnrouted = (): number => unroutedOn(derived).reduce((sum, { unrouted }) => sum + unrouted, 0);
       /** Keeps these batches. */
-      const keep = (others: readonly Batch[], wiring = batchWiring(board, others)): void => {
+      const keep = (others: readonly Batch[], wiring = batchWiring(others)): void => {
         kept.splice(0, kept.length, ...others);
         frozen = wiring;
         derived = withFrozen(board, frozen);
@@ -465,7 +487,7 @@ export function createRouteSession(
       const commit = (batch: Batch | null): void => {
         if (batch === null) return;
         kept.push(batch);
-        frozen = appendBatch(board, frozen, batch);
+        frozen = appendBatch(frozen, batch);
         derived = withFrozen(board, frozen);
       };
       /**
@@ -538,15 +560,16 @@ export function createRouteSession(
   return {
     run,
     wiring: () => {
-      if (batches !== null) lastWiring = batchWiring(board, batches);
-      else lastWiring = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]), (net) => rules.wireWidth(net));
+      if (batches !== null) lastWiring = batchWiring(batches);
+      else lastWiring = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]), widthOf);
       return lastWiring;
     },
     drop: (items) => {
       if (items.length === 0) return 0;
       if (batches !== null) {
         const all = batches.flat();
-        const ripped = new Set(items.flatMap((item) => ownedBy(all, lastWiring, item, (copper) => copper.wiring)));
+        const owners = new Set(items.flatMap((item) => ownedBy(all, lastWiring, item, (copper) => copper.wiring)));
+        const ripped = withPartners(all, owners, ({ coupled }) => coupled);
         batches = batches.map((batch) => batch.filter((copper) => !ripped.has(copper)));
         return ripped.size;
       }
@@ -579,6 +602,17 @@ const LAST_PATIENCE = 30;
 const REGION_EFFORT_SHARE = 1;
 
 const isOver = (clock: Clock, timeLimitMs: number | null): boolean => timeLimitMs !== null && clock.elapsedMs() >= timeLimitMs;
+
+/** The items, and those of `all` that are of the same coupled pair as one of them. */
+function withPartners<T>(all: readonly T[], items: ReadonlySet<T>, routeOf: (item: T) => CoupledRoute | undefined): ReadonlySet<T> {
+  const routes = new Set([...items].flatMap((item) => routeOf(item) ?? []));
+  if (routes.size === 0) return items;
+  const isPartner = (item: T): boolean => {
+    const route = routeOf(item);
+    return route !== undefined && routes.has(route);
+  };
+  return new Set([...items, ...all.filter(isPartner)]);
+}
 
 /**
  * The connections to rip for an item of `wiring`: those of its net that own it by `ownersOf`, or all of its net if none

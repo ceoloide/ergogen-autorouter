@@ -5,8 +5,9 @@ import { type BBox, type Shape, bbox, capsule, circle } from '../geom/shapes.js'
 import { EPS, GUARD, atLeast, roundHalfEven } from '../geom/units.js';
 import type { LayerId, NetConnectivity, NetId, Pad, Via, Wire } from '../model/board.js';
 import type { RouterContext } from './context.js';
+import { columnOf } from './lattice.js';
 import type { PairProfile } from './profiles.js';
-import type { CoupledRoute, PathStep, RoutedConnection, RoutedVia } from './routed.js';
+import type { CoupledRoute, Escape, PathStep, RoutedConnection, RoutedVia } from './routed.js';
 import { CROSS_AXIS, type CostModel } from './search.js';
 import { FREE, itemsOf, keepOf } from './static-maps.js';
 
@@ -111,7 +112,15 @@ interface Launch {
   readonly column: number;
   /** Away from the pads at the start, towards them at the end: an index into `DIRECTIONS`. */
   readonly direction: number;
-  /** Of both escapes. */
+  /** Of both nets, those that are not of length 0. */
+  readonly escapes: readonly Escape[];
+}
+
+/** A launch at the price of a search, for its escapes. */
+interface PricedLaunch {
+  readonly slot: number;
+  readonly column: number;
+  readonly direction: number;
   readonly cost: number;
 }
 
@@ -125,7 +134,8 @@ export interface CoupledRouter {
   /**
    * Routes the pair as one at the price of `cost`, in windows that widen around its pads, the first `skippedWindows`
    * of them left out. It yields after every few thousand states, like `searchPath`. The legs are null if no route is
-   * found within `maxExpansions` or if the copper of the one found is not exactly legal.
+   * found within `maxExpansions`, or if the copper of the routes found in a window, one with the positive net on each
+   * side, is not exactly legal.
    */
   route(task: CoupledTask, cost: CostModel, maxExpansions: number, skippedWindows: number): Generator<void, CoupledResult>;
 }
@@ -206,12 +216,48 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
             if (gap(escapeP, escapeN) < pair.gap || gap(escapeP, runN) < pair.gap || gap(escapeN, runP) < pair.gap) continue;
             if (!index.isClear(escapeP, { kind: 'wire', net: pair.positive }, [layer])) continue;
             if (!index.isClear(escapeN, { kind: 'wire', net: pair.negative }, [layer])) continue;
-            found.push({ slot, column, direction, cost: Math.ceil((UNCOUPLED * ORTHOGONAL * (lengthP + lengthN)) / (2 * pitch)) });
+            const escapes = [escapeOf(pair.positive, slot, widthP, padP.center, launchP), escapeOf(pair.negative, slot, widthN, padN.center, launchN)];
+            found.push({ slot, column, direction, escapes: escapes.filter((escape) => escape !== null) });
           }
         }
       }
     }
     return found;
+  };
+
+  /**
+   * The straight wire from `a` to `b` on the layer slot, with the nodes nearest to points of its centre line at most a
+   * pitch apart. Null if it is of length 0.
+   */
+  const escapeOf = (net: NetId, slot: number, width: number, a: Point, b: Point): Escape | null => {
+    const layer = layers[slot];
+    if (layer === undefined || sqDist(a, b) === 0) return null;
+    const count = Math.ceil(Math.sqrt(sqDist(a, b)) / pitch);
+    const steps: PathStep[] = [];
+    for (let at = 0; at <= count; at++) {
+      const [x, y] = [a.x + ((b.x - a.x) * at) / count, a.y + ((b.y - a.y) * at) / count];
+      const ix = Math.min(lattice.ix0 + nx - 1, Math.max(lattice.ix0, Math.round(x / pitch)));
+      const iy = Math.min(lattice.iy0 + ny - 1, Math.max(lattice.iy0, Math.round(y / pitch)));
+      const column = columnOf(lattice, ix, iy);
+      if (steps.at(-1)?.column !== column) steps.push({ layerSlot: slot, column });
+    }
+    return { wire: { net, layer, width, points: [a, b], origin: 'router' }, steps };
+  };
+
+  /**
+   * What the escapes of the launch cost at the price of `cost`: their length, at `UNCOUPLED` times that of the coupled
+   * wires, the other nets too close to them, and the history of the coupled probe at the nodes along them. The nets of
+   * the pair are not counted.
+   */
+  const priceOf = (pair: PairProfile, { slot, column, direction, escapes }: Launch, cost: CostModel): PricedLaunch => {
+    const legs = [pair.positive, pair.negative];
+    const escapeCost = ({ wire, steps }: Escape): number => {
+      const [a, b] = [wire.points[0] ?? { x: 0, y: 0 }, wire.points[1] ?? { x: 0, y: 0 }];
+      const base = Math.ceil((UNCOUPLED * ORTHOGONAL * Math.sqrt(sqDist(a, b))) / (2 * pitch));
+      const history = steps.reduce((sum, { layerSlot, column: at }) => sum + occupancy.history.wire(pair.wire, layerSlot, at), 0);
+      return cost.step(base, occupancy.near(wire, legs), history);
+    };
+    return { slot, column, direction, cost: escapes.reduce((sum, escape) => sum + escapeCost(escape), 0) };
   };
 
   /** The base costs of the 8 moves on each layer slot, which may have a preferred axis. */
@@ -224,7 +270,8 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
     const { pair, ends } = task;
     let expansions = 0;
     // The positive net to the left of the centre line, or to the right: the cheaper route wins.
-    const sides = ([1, -1] as const).map((side) => ({ side, sources: launchesOf(pair, ends[0], side, 1), targets: launchesOf(pair, ends[1], side, -1) }));
+    const priced = (found: readonly Launch[]): PricedLaunch[] => found.map((launch) => priceOf(pair, launch, cost));
+    const sides = ([1, -1] as const).map((side) => ({ side, sources: priced(launchesOf(pair, ends[0], side, 1)), targets: priced(launchesOf(pair, ends[1], side, -1)) }));
     for (const window of windowsOf(task, skippedWindows)) {
       const routes: { side: Side; path: NonNullable<Found['path']>; cost: number }[] = [];
       for (const { side, sources, targets } of sides) {
@@ -234,8 +281,12 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
         if (found.path !== null) routes.push({ side, path: found.path, cost: found.cost });
         if (expansions >= maxExpansions) return { legs: null, expansions };
       }
-      const cheapest = routes.reduce<(typeof routes)[number] | undefined>((best, next) => (best === undefined || next.cost < best.cost ? next : best), undefined);
-      if (cheapest !== undefined) return { legs: legsOf(task, cheapest.side, cheapest.path, cost), expansions };
+      // The cheaper side first; the other if the copper of that one is not exactly legal.
+      for (const { side, path } of routes.sort((a, b) => a.cost - b.cost)) {
+        const legs = legsOf(task, side, path, cost);
+        if (legs !== null) return { legs, expansions };
+      }
+      if (routes.length > 0) return { legs: null, expansions };
     }
     return { legs: null, expansions };
   }
@@ -299,7 +350,14 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
     return { choice, price };
   };
 
-  function* search(pair: PairProfile, sources: readonly Launch[], targets: readonly Launch[], window: Window, cost: CostModel, maxExpansions: number): Generator<void, Found> {
+  function* search(
+    pair: PairProfile,
+    sources: readonly PricedLaunch[],
+    targets: readonly PricedLaunch[],
+    window: Window,
+    cost: CostModel,
+    maxExpansions: number,
+  ): Generator<void, Found> {
     const minRun = minRunOf(pair);
     const left = window.ix0 - lattice.ix0;
     const bottom = window.iy0 - lattice.iy0;
@@ -476,26 +534,31 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
       runs.at(-1)?.nodes.push({ column, direction });
     }
 
-    const legOf = (net: NetId, sign: Side, endPads: readonly [number, number]): { wires: Wire[]; vias: Via[] } | null => {
+    const legOf = (net: NetId, sign: Side, endPads: readonly [number, number]): { wires: Wire[]; vias: Via[]; escapes: Escape[] } | null => {
       const wireWidth = rules.wireWidth(net);
       const wires: Wire[] = [];
       const ownVias: Via[] = [];
+      const escapes: Escape[] = [];
       for (const [index, { slot, nodes }] of runs.entries()) {
         const layer = layers[slot];
         const first = nodes[0];
         const last = nodes.at(-1);
         if (layer === undefined || first === undefined || last === undefined) return null;
         const points: Point[] = [];
+        const start = offsetPoint(pair, nodeAt(first.column), first.direction, sign);
+        const end = offsetPoint(pair, nodeAt(last.column), last.direction, sign);
         if (index === 0) {
           const pad = board.pads[endPads[0]];
           if (pad === undefined) return null;
           points.push(pad.center);
+          const escape = escapeOf(net, slot, wireWidth, pad.center, start);
+          if (escape !== null) escapes.push(escape);
         } else {
           const via = vias[index - 1];
           if (via === undefined) return null;
           points.push(viaPoint(nodeAt(via.column), via.direction, sign * (pair.viaOffsets[via.choice] ?? 0)));
         }
-        points.push(offsetPoint(pair, nodeAt(first.column), first.direction, sign));
+        points.push(start);
         for (const [at, node] of nodes.entries()) {
           const after = nodes[at + 1];
           if (after === undefined || after.direction === node.direction) continue;
@@ -505,11 +568,13 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
           if (sign === inside) points.push(corner);
           else points.push(...arcAround(pair, corner, node.direction, after.direction, sign, spacing));
         }
-        points.push(offsetPoint(pair, nodeAt(last.column), last.direction, sign));
+        points.push(end);
         if (index === runs.length - 1) {
           const pad = board.pads[endPads[1]];
           if (pad === undefined) return null;
           points.push(pad.center);
+          const escape = escapeOf(net, slot, wireWidth, end, pad.center);
+          if (escape !== null) escapes.push(escape);
         } else {
           const via = vias[index];
           const padstack = via === undefined ? undefined : context.profiles.via[pair.vias[via.choice] ?? -1]?.via;
@@ -521,7 +586,7 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
         const distinct = points.filter((point, at) => at === 0 || sqDist(point, points[at - 1] ?? point) > 0);
         if (distinct.length >= 2) wires.push({ net, layer, width: wireWidth, points: distinct, origin: 'router' });
       }
-      return { wires, vias: ownVias };
+      return { wires, vias: ownVias, escapes };
     };
 
     // The centre lines of the two wires are at least `low` apart, so that their copper keeps the gap, and at most
@@ -536,14 +601,15 @@ export function createCoupledRouter(context: RouterContext): CoupledRouter {
       pair: pair.id,
       steps,
       vias: vias.map(({ column, choice }): RoutedVia => ({ column, viaProfile: pair.vias[choice] ?? -1 })),
+      escapes: [...copperP.escapes, ...copperN.escapes],
     };
-    const connection = (net: NetId, copper: { wires: Wire[]; vias: Via[] }): RoutedConnection => ({
+    const connection = (net: NetId, { wires, vias: ownVias }: { wires: Wire[]; vias: Via[] }): RoutedConnection => ({
       net,
       steps: [],
       startEntry: null,
       endEntry: null,
       planeDrop: false,
-      coupled: { route, copper },
+      coupled: { route, copper: { wires, vias: ownVias } },
     });
     return [connection(pair.positive, copperP), connection(pair.negative, copperN)];
   };

@@ -7,10 +7,15 @@ import { loadBoard } from '../../src/model/load.js';
 import { type AdvancedRuleOptions, resolveRules } from '../../src/model/rules.js';
 import { buildAccess } from '../../src/router/access.js';
 import { cleanupWiring } from '../../src/router/cleanup.js';
-import { buildLattice } from '../../src/router/lattice.js';
+import { type RouterContext, createSearchScratch } from '../../src/router/context.js';
+import { coupledTask, createCoupledRouter } from '../../src/router/diff-pair.js';
+import { buildLattice, columnOf } from '../../src/router/lattice.js';
+import { conflictsOf, negotiatedCost, pressureOf, recordConflict } from '../../src/router/negotiate.js';
 import { DEFAULT_SEED, netOrder } from '../../src/router/net-order.js';
+import { createOccupancy } from '../../src/router/occupancy.js';
 import { type Profiles, buildProfiles } from '../../src/router/profiles.js';
 import { type RouteLimits, type RouteSession, createRouteSession } from '../../src/router/route.js';
+import type { RoutedConnection, RoutedNet } from '../../src/router/routed.js';
 import { buildStaticMaps } from '../../src/router/static-maps.js';
 import { netConnectivity } from '../../src/verify/connectivity.js';
 import { verifyBoardWithConstraints } from '../../src/verify/verify.js';
@@ -29,6 +34,13 @@ import { readFixture } from '../helpers/fixtures.js';
  *   3400 high and open on F only: S1, the pairs P1 / N1 and P2 / N2, and S2, from top to bottom, all straight across from
  *   x = 3000 to x = 27000. The pairs are in the middle of the slot, which leaves too little room above and below them
  *   for the single wires until they move closer together.
+ * - `interleaved`: 30 × 15 mm, two layers, classes of 200 / 200. The pads of P1, P2, N1 and N2 are on F, in that order
+ *   from top to bottom, 1500 apart at x = 3000 and the same at x = 27000: each pair has a net of the other between its
+ *   pads, so the escapes of the two pairs cross unless one of them leaves its pads another way.
+ * - `partner-wire`: 30 × 10 mm, one layer, classes of 200 / 150. P goes straight across from x = 3000 to x = 27000 at
+ *   y = -3000. N is wired as input, below it, and runs 600 from the straight line of P between x = 8000 and 22000.
+ * - `refine`: the pocket of `blockedPocketBoard(850)` in tier S, whose net P is only routed on a lattice finer than one
+ *   for the whole board can be, and the pair DP / DN straight across the top of the board, 1000 apart.
  */
 const fixture = (name: string): Board => {
   const { board, diagnostics } = loadBoard(readFixture(`router/diff-pair/${name}.dsn`));
@@ -62,6 +74,48 @@ async function routed(board: Board, advanced: AdvancedRuleOptions, routeLimits =
 }
 
 const wiresOf = (wiring: Wiring, net: NetId): Wire[] => wiring.wires.filter((wire) => wire.net === net);
+
+/** The maps and the occupancy of the board on the lattice that a session routes on first, with these pads necked long. */
+function contextOf(board: Board, advanced: AdvancedRuleOptions, longNecks: ReadonlySet<number> = new Set()): RouterContext {
+  const rules = resolveRules(board, {}, advanced);
+  const profiles = buildProfiles(board, rules);
+  const lattice = buildLattice(board, profiles, { k: 4, maxLatticeNodes: Infinity });
+  const maps = buildStaticMaps(board, rules, profiles, lattice);
+  const access = buildAccess(board, rules, profiles, maps, longNecks);
+  return { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access), scratch: createSearchScratch(lattice) };
+}
+
+/** Routes a pair as one at the price of the first pass, on the maps and the occupancy of the context. */
+function coupledLegs(context: RouterContext, pairIndex: number): readonly [RoutedConnection, RoutedConnection] {
+  const pair = context.profiles.pairs[pairIndex];
+  const connectivity = netConnectivity(context.board, EMPTY_WIRING);
+  const of = (net: NetId) => connectivity.find((entry) => entry.net === net);
+  const task = pair === undefined ? null : coupledTask(pair, context.board, of(pair.positive), of(pair.negative));
+  if (task === null) throw new Error(`pair ${pairIndex} is not routed as one`);
+  const search = createCoupledRouter(context).route(task, negotiatedCost(pressureOf(1)), Infinity, 0);
+  let next = search.next();
+  while (next.done !== true) next = search.next();
+  if (next.value.legs === null) throw new Error(`pair ${pairIndex} has no route`);
+  return next.value.legs;
+}
+
+/** Counts the connection as the routed net. */
+function stamp({ occupancy }: RouterContext, connection: RoutedConnection): RoutedNet {
+  const net: RoutedNet = { net: connection.net, connections: [connection] };
+  occupancy.stamp(net);
+  return net;
+}
+
+const pointOf = (ix: number, iy: number, pitch: number): Point => ({ x: ix * pitch, y: iy * pitch });
+
+/** A connection along nodes of a layer slot, given as node indices. */
+const along = ({ lattice }: RouterContext, net: NetId, layerSlot: number, nodes: readonly (readonly [number, number])[]): RoutedConnection => ({
+  net,
+  steps: nodes.map(([ix, iy]) => ({ layerSlot, column: columnOf(lattice, ix, iy) })),
+  startEntry: null,
+  endEntry: null,
+  planeDrop: false,
+});
 
 /** The smallest copper gap between the wires of two nets on a shared layer. */
 function closest(wiring: Wiring, a: NetId, b: NetId): number {
@@ -307,4 +361,150 @@ describe('cleanup with the width of a differential pair', () => {
     expect(cleanupWiring(board, routedWiring).wires).toHaveLength(2);
     expect(cleanupWiring(board, routedWiring, () => 1500).wires).toEqual([wire([{ x: 25000, y: -90000 }, { x: 36000, y: -90000 }])]);
   });
+});
+
+describe('the escapes of a coupled pair', () => {
+  const INTERLEAVED: AdvancedRuleOptions = {
+    diffPairs: [
+      { positive: 'P1', negative: 'N1', gapUm: 200, maxUncoupledLengthUm: 10000 },
+      { positive: 'P2', negative: 'N2', gapUm: 200, maxUncoupledLengthUm: 10000 },
+    ],
+  };
+
+  it('are in conflict with a net that comes too close to one of them, and the pair is routed again away from it', () => {
+    const board = fixture('interleaved');
+    const context = contextOf(board, { diffPairs: INTERLEAVED.diffPairs?.slice(0, 1) ?? [] });
+    const [p1, p2] = [netNamed(board, 'P1'), netNamed(board, 'P2')];
+    const legs = coupledLegs(context, 0);
+    for (const leg of legs) stamp(context, leg);
+    expect(legs.map((leg) => conflictsOf(context, leg))).toEqual([0, 0]);
+    // A short wire of P2 on the middle of the escape of P1 from its pad at x = 3000, which is far from the centre line.
+    const [pad, launch] = legs[0].coupled?.copper.wires.find(({ points }) => points[0]?.x === 30_000)?.points ?? [];
+    if (pad === undefined || launch === undefined) throw new Error('no escape');
+    const { pitch } = context.lattice;
+    const [ix, iy] = [Math.round((pad.x + launch.x) / 2 / pitch), Math.round((pad.y + launch.y) / 2 / pitch)];
+    const foreign = along(context, p2, 0, [[ix, iy], [ix, iy + 1]]);
+    stamp(context, foreign);
+    // Both nets of the pair are in conflict.
+    expect(conflictsOf(context, legs[0])).toBeGreaterThan(0);
+    expect(conflictsOf(context, legs[1])).toBe(conflictsOf(context, legs[0]));
+    // At the price of that conflict, the pair leaves its pads another way, which keeps the clearance from the wire.
+    recordConflict(context, legs[0]);
+    for (const leg of legs) context.occupancy.unstamp({ net: leg.net, connections: [leg] });
+    const again = coupledLegs(context, 0);
+    const [a, b] = [pointOf(ix, iy, pitch), pointOf(ix, iy + 1, pitch)];
+    const foreignWire: Wire = { net: p2, layer: 0, width: context.rules.wireWidth(p2), points: [a, b], origin: 'router' };
+    const copper = again.flatMap(({ coupled }) => coupled?.copper.wires ?? []).map((wire) => ({ ...wire, net: p1 }));
+    expect(closest({ wires: [...copper, foreignWire], vias: [] }, p1, p2)).toBeGreaterThanOrEqual(2000);
+    for (const leg of again) stamp(context, leg);
+    expect(again.map((leg) => conflictsOf(context, leg))).toEqual([0, 0]);
+  });
+
+  it('of pairs that cross each other are negotiated, so that both pairs are routed coupled without a short', async () => {
+    const board = fixture('interleaved');
+    const { wiring, conflicts } = await routed(board, INTERLEAVED);
+    expect(conflicts).toBeGreaterThan(0);
+    const report = verifyBoardWithConstraints(board, wiring, {}, INTERLEAVED);
+    expect([report.unrouted, report.routerIntroduced, report.constraints]).toEqual([0, [], []]);
+  }, 120_000);
+});
+
+describe('the gap of a differential pair', () => {
+  it('is kept by a net that is routed on its own from the input wire of its partner', async () => {
+    const board = fixture('partner-wire');
+    const advanced: AdvancedRuleOptions = { diffPairs: [{ positive: 'P', negative: 'N', gapUm: 800 }] };
+    const { wiring } = await routed(board, advanced);
+    const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    expect([report.unrouted, report.routerIntroduced]).toEqual([0, []]);
+    expect(closest({ wires: [...wiring.wires, ...board.wiring.wires], vias: [] }, netNamed(board, 'P'), netNamed(board, 'N'))).toBeGreaterThanOrEqual(8000);
+  }, 30_000);
+
+  it('makes an entry segment of the partner count a wire that is closer than the gap, though not than the clearance', () => {
+    const board = fixture('usb-2l');
+    const [dp, dn] = [netNamed(board, 'D+'), netNamed(board, 'D-')];
+    // The pads of D- have long necks, which are entry segments.
+    const context = contextOf(board, { diffPairs: [{ positive: 'D+', negative: 'D-', gapUm: 1500 }] }, new Set(board.nets[dn]?.pads));
+    const entry = context.access.entries.find(({ net, anchor, end }) => net === dn && end.y < anchor.y);
+    if (entry === undefined) throw new Error('D- has no entry segment down from its pad');
+    // A wire of D+ along x, about 840 µm above the anchor of the entry segment: more than 150 µm of copper apart, less
+    // than 1500.
+    const { pitch } = context.lattice;
+    const [ix, iy] = [Math.round(entry.anchor.x / pitch), Math.round((entry.anchor.y + 8400) / pitch)];
+    stamp(context, along(context, dp, 0, [[ix - 1, iy], [ix, iy], [ix + 1, iy]]));
+    expect(context.occupancy.entry(entry.id)).toBe(1);
+  });
+
+  it('is not kept on the coupled probe of two alike pairs, which counts the copper of either the same', () => {
+    const board = fixture('congestion');
+    const context = contextOf(board, { diffPairs: (RULES.congestion.diffPairs ?? []).map((pair) => ({ ...pair, gapUm: 500 })) });
+    const [first, second] = context.profiles.pairs;
+    if (first === undefined || second === undefined) throw new Error('no pairs');
+    expect(second.wire).toBe(first.wire);
+    const columns = Array.from({ length: context.lattice.nx * context.lattice.ny }, (_, column) => column);
+    const covered = (net: NetId): number => {
+      const routedNet = stamp(context, along(context, net, 0, [[100, -95], [101, -95], [102, -95]]));
+      const count = columns.filter((column) => context.occupancy.wire(first.wire, 0, column) > 0).length;
+      context.occupancy.unstamp(routedNet);
+      return count;
+    };
+    expect(covered(second.positive)).toBe(covered(first.positive));
+  });
+});
+
+describe('a conflict of a coupled pair', () => {
+  it('raises the history of each wire profile of the pair once, and that of the vias of its nets of the padstack of the pair', () => {
+    // A takes a through via or a blind one, and through vias have no way past In2.
+    const dsn = readFixture('router/diff-pair/vias-4l.dsn')
+      .replace('(use_via BlindTop)', '(use_via Through BlindTop)')
+      .replace('(via Through BlindTop)', '(via Through BlindTop)\n    (keepout "" (polygon In2 0  0 0  30000 0  30000 -16000  0 -16000  0 0))');
+    const { board } = loadBoard(dsn);
+    const context = contextOf(board, { diffPairs: [{ positive: 'A+', negative: 'A-', gapUm: 200, maxUncoupledLengthUm: 5000 }] });
+    const { profiles, lattice, occupancy } = context;
+    const [ap, an, bp] = [netNamed(board, 'A+'), netNamed(board, 'A-'), netNamed(board, 'B+')];
+    const [pair] = profiles.pairs;
+    const [through, blind] = profiles.viasOf(ap);
+    if (pair === undefined || through === undefined || blind === undefined) throw new Error('no pair');
+    expect(profiles.wireOf(an)).toBe(profiles.wireOf(ap));
+    const legs = coupledLegs(context, 0);
+    const [via] = legs[0].coupled?.route.vias ?? [];
+    if (via === undefined) throw new Error('no vias');
+    expect(profiles.via[via.viaProfile]?.via).toBe(profiles.via[blind]?.via);
+    for (const leg of legs) stamp(context, leg);
+    // A wire of B+ along y on F, across the centre line of the pair where its vias are.
+    const [ix, iy] = [lattice.ix0 + (via.column % lattice.nx), lattice.iy0 + Math.floor(via.column / lattice.nx)];
+    stamp(context, along(context, bp, 0, [-3, -2, -1, 0, 1, 2, 3].map((dy) => [ix, iy + dy] as const)));
+    expect(conflictsOf(context, legs[0])).toBeGreaterThan(0);
+    recordConflict(context, legs[0]);
+    const { history } = occupancy;
+    const columns = Array.from({ length: lattice.nx * lattice.ny }, (_, column) => column);
+    for (const slot of lattice.layers.keys()) {
+      expect(columns.map((column) => history.wire(profiles.wireOf(ap), slot, column))).toEqual(columns.map((column) => history.wire(pair.wire, slot, column)));
+    }
+    expect(columns.some((column) => history.wire(pair.wire, 0, column) > 0)).toBe(true);
+    expect(columns.map((column) => history.via(blind, column))).toEqual(columns.map((column) => history.via(via.viaProfile, column)));
+    expect(columns.some((column) => history.via(blind, column) > 0)).toBe(true);
+    expect(columns.every((column) => history.via(through, column) === 0)).toBe(true);
+  }, 30_000);
+});
+
+describe('a coupled pair after regions were refined', () => {
+  it('is ripped whole when a wire of either net is dropped', async () => {
+    const board = fixture('refine');
+    const advanced: AdvancedRuleOptions = { diffPairs: [{ positive: 'DP', negative: 'DN', gapUm: 250, maxUncoupledLengthUm: 5000 }] };
+    const rules = resolveRules(board, {}, advanced);
+    const connectivityOf = (derived: Board) => netConnectivity(derived, EMPTY_WIRING);
+    const maxLatticeNodes = 250_000;
+    const session = createRouteSession(board, rules, connectivityOf(board), { ...limits, maxLatticeNodes }, { connectivityOf });
+    await session.run({});
+    const wiring = session.wiring();
+    // P is only routed on a lattice over the region of the pocket, which is finer than that of the whole board.
+    expect(session.pitch).toBeLessThan(buildLattice(board, buildProfiles(board, rules), { k: 4, maxLatticeNodes }).pitch);
+    const report = verifyBoardWithConstraints(board, wiring, {}, advanced);
+    expect([report.unrouted, report.routerIntroduced, report.constraints]).toEqual([0, [], []]);
+    const [dp, dn] = [netNamed(board, 'DP'), netNamed(board, 'DN')];
+    expect(session.drop([{ kind: 'wire', index: wiring.wires.findIndex(({ net }) => net === dp) }])).toBe(2);
+    const after = session.wiring();
+    expect([dp, dn].map((net) => wiresOf(after, net).length)).toEqual([0, 0]);
+    expect(verifyBoardWithConstraints(board, after, {}, advanced).unrouted).toBe(2);
+  }, 60_000);
 });

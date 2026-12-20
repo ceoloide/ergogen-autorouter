@@ -49,15 +49,24 @@ export const keepOf = ({ required, creepage }: Item, probe: Probe): number => Ma
 
 const NO_CREEPAGE = (): number => 0;
 
-/** Planes are not among the items, because a plane does not obstruct other nets. */
+/**
+ * Planes are not among the items, because a plane does not obstruct other nets. A wire of a net of a differential pair
+ * keeps the gap of the pair from the input wires of its partner.
+ */
 export function itemsOf({ pads, wiring, vias, outline, cutouts, holes, ruleAreas }: Board, rules: Rules): Item[] {
   const hasCreepage = rules.creepageRules.length > 0;
+  const partners = new Map(rules.diffPairs.flatMap(({ positive, negative, gap }) => [[positive, { net: negative, gap }], [negative, { net: positive, gap }]] as const));
+  const required = (probe: Probe, rule: ClearanceItem): number => {
+    const partner = partners.get(probe.net);
+    const isPartner = partner !== undefined && partner.net === rule.net && probe.kind === 'wire' && rule.kind === 'wire';
+    return isPartner ? Math.max(partner.gap, rules.required(probe, rule)) : rules.required(probe, rule);
+  };
   const copper = (rule: ClearanceItem, layer: LayerId, shape: Shape): Item => ({
     shape,
     layer,
     owner: ownerOf(rule.net),
     kind: rule.kind === 'pad' || rule.kind === 'via' ? rule.kind : 'other',
-    required: (probe) => rules.required(probe, rule),
+    required: (probe) => required(probe, rule),
     creepage: hasCreepage ? (probe) => rules.creepageRequired(probe, rule, layer) : NO_CREEPAGE,
   });
   const opening = (shape: Shape, exemptNet: NetId | null, required: (net: NetId) => number): Item => ({

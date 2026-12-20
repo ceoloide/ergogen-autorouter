@@ -37,7 +37,7 @@ export interface CoupledLeg {
   readonly copper: Wiring;
 }
 
-/** The centre line of a coupled differential pair on the lattice. */
+/** The centre line of a coupled differential pair on the lattice, and the escapes of its nets off the lattice. */
 export interface CoupledRoute {
   /** Index into `Profiles.pairs`. */
   readonly pair: number;
@@ -45,6 +45,16 @@ export interface CoupledRoute {
   readonly steps: readonly PathStep[];
   /** The pairs of vias, one at each change of layer, with the probe of the pair as `viaProfile`. */
   readonly vias: readonly RoutedVia[];
+  /** Of both nets, at both ends. */
+  readonly escapes: readonly Escape[];
+}
+
+/** The straight wire of a net of a coupled pair from its pad to where it runs coupled, which is part of its copper. */
+export interface Escape {
+  /** Of two points. */
+  readonly wire: Wire;
+  /** The nodes nearest to points of its centre line, at most a pitch apart: where its conflicts are recorded. */
+  readonly steps: readonly PathStep[];
 }
 
 /** A via of a connection. */
