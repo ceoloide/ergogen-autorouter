@@ -406,13 +406,19 @@ export function createRouteSession(
           // the price that history has put on those places, and the patience starts over.
           [isFull, hasRetried, fewest, fewestAt] = [true, true, conflicts, pass];
         }
+        // On the coarse lattices (k = 4, where routing starts, and k = 2) the history of a conflict covers the tracks
+        // beside the wire too, so that a crossing moves by a whole track from pass to pass. A finer lattice is used where
+        // those stagnate or cannot pass, in channels that just hold their nets. The tracks beside a wire are the places
+        // that the nets must spread over there, so the history covers the track of the wire only. A crossing that creeps
+        // along so narrow a history keeps the conflicts from going down, and from the retry on the history is widened.
+        const beside = lattice.k <= 4 || hasRetried;
         // Once for both nets of a coupled pair.
         const recorded = new Set<CoupledRoute>();
         for (const connection of found) {
           const route = connection.coupled?.route;
           if (route !== undefined && recorded.has(route)) continue;
           if (route !== undefined) recorded.add(route);
-          recordConflict(context, connection);
+          recordConflict(context, connection, beside);
         }
       }
     };

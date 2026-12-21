@@ -122,7 +122,7 @@ describe('a conflict', () => {
     // Only the segment: no wire passes the node where it meets the target.
     expect(conflictsOf(necked, meeting)).toBe(1);
     const { history } = necked.occupancy;
-    recordConflict(necked, meeting);
+    recordConflict(necked, meeting, true);
     expect([history.entry(entry.id) > 0, history.wire(0, 0, entry.column)]).toEqual([true, 0]);
   });
 
@@ -134,7 +134,7 @@ describe('a conflict', () => {
     routedWith(context, [across, down]);
     const at = (ix: number, iy: number, slot = 0): number => history.wire(profiles.wireOf(A), slot, columnOf(lattice, ix, iy));
     expect(at(40, -50)).toBe(0);
-    recordConflict(context, across);
+    recordConflict(context, across, false);
     const once = at(40, -50);
     expect(once).toBeGreaterThan(0);
     // Half a track of the finest class on either side, and not the tracks beside it, where the wire could go instead.
@@ -142,8 +142,24 @@ describe('a conflict', () => {
     expect([at(40, -50 + half), at(40, -50 - half)]).toEqual([once, once]);
     expect([at(40, -50 + half + 1), at(40, -50 - half - 1)]).toEqual([0, 0]);
     expect([at(20, -50), at(40, -60), at(40, -50, 1), history.via(profiles.viaOf(A), columnOf(lattice, 40, -50))]).toEqual([0, 0, 0, 0]);
-    recordConflict(context, across);
+    recordConflict(context, across, false);
     expect(at(40, -50)).toBe(2 * once);
+  });
+
+  it('covers the tracks beside the wire up to their centre lines as well, if asked to', () => {
+    const { context, A, B } = setUp();
+    const { lattice, occupancy, profiles } = context;
+    const { history } = occupancy;
+    const [across, down] = [along(context, A, row(-50, 20, 60)), along(context, B, column(40, -70, -30))];
+    routedWith(context, [across, down]);
+    const at = (ix: number, iy: number, slot = 0): number => history.wire(profiles.wireOf(A), slot, columnOf(lattice, ix, iy));
+    recordConflict(context, across, true);
+    const once = at(40, -50);
+    expect(once).toBeGreaterThan(0);
+    const { k } = lattice;
+    expect([at(40, -50 + k), at(40, -50 - k)]).toEqual([once, once]);
+    expect([at(40, -50 + k + 1), at(40, -50 - k - 1)]).toEqual([0, 0]);
+    expect([at(20, -50), at(40, -50, 1)]).toEqual([0, 0]);
   });
 
   it('makes a search avoid the place once it is expensive enough', () => {
@@ -235,8 +251,9 @@ describe('negotiation', () => {
   });
 
   it('spreads nets that cross each other over the tracks of a channel that just holds them, cleanly and in few passes', async () => {
-    // The channel is 1200 µm wide: two tracks of wires of 200 µm with 200 µm of clearance on each layer, for four nets. A
-    // history that also covers the tracks beside each conflict takes 130 passes over these seeds.
+    // The channel is 1200 µm wide: two tracks of wires of 200 µm with 200 µm of clearance on each layer, for four nets.
+    // For none of these seeds does the first lattice hold them, so they spread on a finer one. A history that covers the
+    // tracks beside each conflict there as well takes 130 passes over these seeds.
     const dsn = readFixture('router/negotiate/capacity-channel.dsn');
     let passes = 0;
     for (const seed of [1, 2, 3, 4, 5]) {
@@ -244,7 +261,21 @@ describe('negotiation', () => {
       expect([result.status, verifySes(dsn, result.ses).routerIntroduced]).toEqual(['complete', []]);
       passes += result.stats.passes;
     }
-    expect(passes).toBeLessThan(110);
+    expect(passes).toBeLessThan(120);
+  }, 120_000);
+
+  it('takes a bus whose nets all cross each other through a channel that just holds them, cleanly and in few passes', async () => {
+    // Eight nets whose pins are in reverse order on either side of a channel 2000 µm wide: four tracks on each layer, and
+    // every net must cross every other. A history that covers only the track of each wire, on the first lattice as well,
+    // takes 277 passes over these seeds and leaves one of them unfinished.
+    const dsn = readFixture('router/negotiate/crossing-bus.dsn');
+    let passes = 0;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const result = await autoroute(dsn, { seed });
+      expect([result.status, verifySes(dsn, result.ses).routerIntroduced]).toEqual(['complete', []]);
+      passes += result.stats.passes;
+    }
+    expect(passes).toBeLessThan(60);
   }, 120_000);
 
   it('moves to half the pitch when it stagnates, if the lattice may have so many nodes', async () => {
