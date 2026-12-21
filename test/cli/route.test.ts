@@ -42,9 +42,21 @@ describe('route', { timeout: 30_000 }, () => {
   it('prints the result without the SES with --json', async () => {
     const { status, stdout } = compiled.run(['route', 'narrow.dsn', '-o', 'json.ses', '--json']);
     expect(status).toBe(1);
-    const { ses, ...result } = await autoroute(NARROW);
-    expect(JSON.parse(stdout)).toEqual(result);
+    const { ses, timings, board, ...result } = await autoroute(NARROW);
+    const { timings: printedTimings, board: printedBoard, ...printed } = JSON.parse(stdout);
+    expect(printed).toEqual(result);
+    expect(printedBoard).toEqual(board);
+    expect(Object.keys(printedTimings)).toEqual(Object.keys(timings ?? {}));
     expect(compiled.read('json.ses')).toBe(ses);
+  });
+
+  it('prints the timings and the metrics of the board with --json', () => {
+    const { status, stdout } = compiled.run(['route', 'crossing.dsn', '-o', 'metrics.ses', '--json']);
+    expect(status).toBe(0);
+    const { timings, board } = JSON.parse(stdout);
+    expect(Object.keys(timings).sort()).toEqual(['cleanup', 'lattice', 'negotiate', 'padAccess', 'parse', 'total', 'verify']);
+    expect(Object.keys(board).sort()).toEqual(['heightUm', 'layers', 'nets', 'routableLayers', 'routableNets', 'widthUm']);
+    for (const value of Object.values<number>(timings)) expect(value).toBeGreaterThanOrEqual(0);
   });
 
   it.each([

@@ -2,6 +2,7 @@ import type { Diagnostic } from './dsn/diagnostics.js';
 import { UNIT_NM } from './geom/units.js';
 import { type Board, EMPTY_WIRING, type LayerId } from './model/board.js';
 import { loadBoard } from './model/load.js';
+import { type BoardMetrics, boardMetrics } from './model/metrics.js';
 import { type RuleOptions, resolveRules } from './model/rules.js';
 import { UNITS_PER_UM } from './model/unsupported.js';
 import { startClock } from './router/clock.js';
@@ -39,6 +40,26 @@ export interface AutorouteOptions extends RuleOptions {
   onProgress?: (progress: RouteProgress) => void;
 }
 
+export type { BoardMetrics };
+
+/** Where the wall-clock time of `autoroute` went, in milliseconds. Observational: the routing never reads it. */
+export interface RoutePhaseTimings {
+  /** Loading the board, the layer directions, the rules and the connectivity of the DSN. */
+  readonly parse: number;
+  /** Building the profiles, the lattices and the maps of the board, on all lattices and regions. */
+  readonly lattice: number;
+  /** Building the access of the pads, on all lattices and regions. */
+  readonly padAccess: number;
+  /** The rest of the routing: searching, negotiating and refining regions. */
+  readonly negotiate: number;
+  /** `cleanupWiring` and the lengthening of wires. */
+  readonly cleanup: number;
+  /** Checking the result, and writing and reading back the SES. */
+  readonly verify: number;
+  /** From the start of `autoroute` to its result. */
+  readonly total: number;
+}
+
 export interface AutorouteResult {
   ses: string;
   /** `complete` iff `report.unrouted` is 0. */
@@ -52,6 +73,10 @@ export interface AutorouteResult {
   report: VerifyReport;
   diagnostics: Diagnostic[];
   stats: { passes: number; expansions: number; pitchNm: number };
+  /** Where the time went. It differs from run to run, unlike the rest of the result. */
+  timings?: RoutePhaseTimings;
+  /** A summary of the board. */
+  board?: BoardMetrics;
 }
 
 const DEFAULT_MAX_PASSES = 200;
@@ -76,10 +101,13 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
   const { board } = loaded;
   const { directions, diagnostics: unknownLayers } = directionsOf(board, options.layerDirections);
   const warnings = [...loaded.diagnostics, ...unknownLayers];
+  const rules = resolveRules(board, options);
+  const connectivity = netConnectivity(board, EMPTY_WIRING);
+  const parseMs = clock.elapsedMs();
   const session = createRouteSession(
     board,
-    resolveRules(board, options),
-    netConnectivity(board, EMPTY_WIRING),
+    rules,
+    connectivity,
     {
       seed: options.seed ?? DEFAULT_SEED,
       maxPasses: options.maxPasses ?? DEFAULT_MAX_PASSES,
@@ -91,21 +119,35 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
   );
   const { stoppedBy, passes, expansions } = await session.run(options);
 
+  let verifyMs = 0;
+  const verifying = <T>(work: () => T): T => {
+    const begin = clock.elapsedMs();
+    try {
+      return work();
+    } finally {
+      verifyMs += clock.elapsedMs() - begin;
+    }
+  };
+
   // The router keeps every rule by construction. The check does not rely on that. It ends, because each round removes
   // a connection. Constraints are not violations, so they remove nothing.
   const illegal: Diagnostic[] = [];
   let wiring = session.wiring();
-  let report = verifyBoard(board, wiring, options);
+  let report = verifying(() => verifyBoard(board, wiring, options));
   while (report.routerIntroduced.length > 0) {
     illegal.push(...report.routerIntroduced.map((violation) => internalLegality(board, violation)));
     session.drop(report.routerIntroduced.flatMap(routerItems));
     await clock.checkpoint();
     wiring = session.wiring();
-    report = verifyBoard(board, wiring, options);
+    report = verifying(() => verifyBoard(board, wiring, options));
   }
 
-  const ses = writeSes(board, wiring);
-  assertInputEchoed(board, ses);
+  const ses = verifying(() => {
+    const written = writeSes(board, wiring);
+    assertInputEchoed(board, written);
+    return written;
+  });
+  const { lattice, padAccess, negotiate, cleanup } = session.timings;
   return {
     ses,
     status: report.unrouted === 0 ? 'complete' : 'partial',
@@ -113,6 +155,8 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
     report,
     diagnostics: [...warnings, ...session.diagnostics, ...illegal],
     stats: { passes, expansions, pitchNm: session.pitch * UNIT_NM },
+    timings: { parse: parseMs, lattice, padAccess, negotiate, cleanup, verify: verifyMs, total: clock.elapsedMs() },
+    board: boardMetrics(board),
   };
 }
 

@@ -4,6 +4,7 @@ import { type AutorouteOptions, BusyError, DsnParseError, type RouteProgress, Un
 import { InProcessWorker } from '../../src/worker/in-process.js';
 import type { Request, Response } from '../../src/worker/protocol.js';
 import { readFixture } from '../helpers/fixtures.js';
+import { withoutTimings } from '../helpers/result.js';
 
 const FIXTURES = readdirSync(new URL('../fixtures/router/', import.meta.url), { recursive: true, encoding: 'utf8' })
   .filter((name) => name.endsWith('.dsn'))
@@ -39,7 +40,7 @@ describe('a result through the worker protocol', () => {
     const dsn = readFixture(name);
     const direct = await autoroute(dsn);
     const result = await connect().client.route(dsn);
-    expect(result).toStrictEqual(direct);
+    expect(withoutTimings(result)).toStrictEqual(withoutTimings(direct));
     expect(result.ses).toBe(direct.ses);
   }, 60_000);
 
@@ -47,7 +48,7 @@ describe('a result through the worker protocol', () => {
     const run = async (route: typeof autoroute) => {
       const reports: RouteProgress[] = [];
       const result = await route(tree, { seed: 2, effortLimit: 2000, onProgress: (progress) => reports.push(progress) });
-      return { reports, result };
+      return { reports, result: withoutTimings(result) };
     };
     const direct = await run(autoroute);
     expect(direct.result.stoppedBy).toBe('effort');
@@ -56,7 +57,7 @@ describe('a result through the worker protocol', () => {
 
   it('is there for one board after the other', async () => {
     const { client } = connect();
-    expect(await client.route(tree)).toEqual(await client.route(tree));
+    expect(withoutTimings(await client.route(tree))).toEqual(withoutTimings(await client.route(tree)));
   });
 });
 

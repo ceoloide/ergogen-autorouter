@@ -72,6 +72,21 @@ export interface SessionCopper extends ConnectionCopper {
 /** The connections that one lattice routed: those of the whole board, or of one region. */
 type Batch = readonly SessionCopper[];
 
+/**
+ * Wall-clock milliseconds that a session has spent, by phase. Purely observational: nothing in the router reads it.
+ * `negotiate` is the time of `run` that is neither `lattice` nor `padAccess`; regions that `run` refines count in all three.
+ */
+export interface SessionTimings {
+  /** Building the profiles, the lattices and the static maps. */
+  readonly lattice: number;
+  /** Building the access of the pads. */
+  readonly padAccess: number;
+  /** Routing, negotiating and refining in `run`, but for `lattice` and `padAccess`. */
+  readonly negotiate: number;
+  /** `cleanupWiring` and `tuneLengths` in `wiring`. */
+  readonly cleanup: number;
+}
+
 export interface RouteSession {
   /**
    * Reroutes nets in conflict at an increasing price. If the first reroute on a multilayer board stalls and
@@ -108,6 +123,8 @@ export interface RouteSession {
   readonly pitch: number;
   /** The warnings of `tuneLengths` in the last call of `wiring`. */
   readonly diagnostics: readonly Diagnostic[];
+  /** What the session has spent so far, in the calls of `run` and `wiring` that have ended. */
+  readonly timings: SessionTimings;
 }
 
 /** A part of the board to route on its own, and the lattice to start with there. */
@@ -141,10 +158,21 @@ export function createRouteSession(
   { seed, maxPasses, effortLimit, timeLimitMs, maxLatticeNodes }: RouteLimits,
   { directions = new Map(), connectivityOf, region }: SessionOptions = {},
 ): RouteSession {
+  const timer = startClock(undefined);
+  const spent = { lattice: 0, padAccess: 0, negotiate: 0, cleanup: 0 };
+  /** Does the work, and adds the time that it took to the phase. */
+  const timed = <T>(phase: keyof typeof spent, work: () => T): T => {
+    const begin = timer.elapsedMs();
+    try {
+      return work();
+    } finally {
+      spent[phase] += timer.elapsedMs() - begin;
+    }
+  };
   const board = withoutCrowdedLandings(input, rules);
-  const profiles = buildProfiles(board, rules);
+  const profiles = timed('lattice', () => buildProfiles(board, rules));
   const area = region?.area;
-  let lattice = region?.lattice ?? buildLattice(board, profiles, { k: 4, maxLatticeNodes });
+  let lattice = region?.lattice ?? timed('lattice', () => buildLattice(board, profiles, { k: 4, maxLatticeNodes }));
   /** The pads that have long necks. */
   let longNecks: ReadonlySet<number> = new Set();
   /** Built for the lattice, and kept as long as it is used. */
@@ -154,10 +182,10 @@ export function createRouteSession(
     if (prepared !== undefined) return prepared;
     if (lasting?.maps.lattice !== lattice) {
       lasting = undefined; // The memory of another lattice can go before this one is built.
-      lasting = { maps: buildStaticMaps(board, rules, profiles, lattice), scratch: createSearchScratch(lattice) };
+      lasting = { maps: timed('lattice', () => buildStaticMaps(board, rules, profiles, lattice)), scratch: createSearchScratch(lattice) };
     }
     const { maps, scratch } = lasting;
-    const access = buildAccess(board, rules, profiles, maps, longNecks);
+    const access = timed('padAccess', () => buildAccess(board, rules, profiles, maps, longNecks));
     prepared = { board, rules, profiles, lattice, maps, access, occupancy: createOccupancy(board, rules, profiles, maps, access), scratch, directions };
     return prepared;
   };
@@ -192,7 +220,7 @@ export function createRouteSession(
   const finerLattice = (): Lattice | null => {
     if (lattice.k === 16) return null;
     const k = lattice.k === 2 ? 4 : lattice.k === 4 ? 8 : 16;
-    const finer = buildLattice(board, profiles, { k, maxLatticeNodes, area });
+    const finer = timed('lattice', () => buildLattice(board, profiles, { k, maxLatticeNodes, area }));
     return finer.pitch === pitchFor(profiles.finest, k) ? finer : null;
   };
   /** Goes on with another lattice and other long necks, and with these nets, which must be routed with them. */
@@ -259,9 +287,11 @@ export function createRouteSession(
    * lattice of the whole board has too many nodes.
    */
   const canRefine = (): boolean =>
-    connectivityOf !== undefined && region === undefined && buildLattice(board, profiles, { k: 16, maxLatticeNodes }).pitch !== pitchFor(profiles.finest, 16);
+    connectivityOf !== undefined &&
+    region === undefined &&
+    timed('lattice', () => buildLattice(board, profiles, { k: 16, maxLatticeNodes })).pitch !== pitchFor(profiles.finest, 16);
 
-  const run = async ({ signal, onProgress }: RouteHooks): ReturnType<RouteSession['run']> => {
+  const runPasses = async ({ signal, onProgress }: RouteHooks): ReturnType<RouteSession['run']> => {
     const clock = startClock(signal);
     let [passes, expansions, conflicts] = [0, 0, 0];
     const countRouted = (): number => (batches !== null ? refinedRouted : [...routed.values()].filter(({ missing }) => missing === 0).length);
@@ -460,7 +490,7 @@ export function createRouteSession(
         if (best === null || countMissing() <= best.missing) best = { lattice, longNecks, nets: [...routed.values()], missing: countMissing() };
         if (outcome === 'coarsen') {
           if (passes >= maxPasses) return 'passes';
-          moveTo({ lattice: buildLattice(board, profiles, { k: 2, maxLatticeNodes, area }), longNecks }, []);
+          moveTo({ lattice: timed('lattice', () => buildLattice(board, profiles, { k: 2, maxLatticeNodes, area })), longNecks }, []);
           continue;
         }
         // Wide wires that leave the pads of a row side by side can be too close on every lattice, where narrower ones
@@ -505,7 +535,7 @@ export function createRouteSession(
       // The finest lattice over a region that has fewer nodes than allowed, if it is finer than that of the whole board.
       const finer = REGION_FINENESS.filter((k) => pitchFor(profiles.finest, k) < coarsest);
       const latticeOver = (box: BBox): Lattice | undefined =>
-        finer.map((k) => buildSubLattice(board, profiles, box, k, maxLatticeNodes)).find((other): other is Lattice => other !== null);
+        timed('lattice', () => finer.map((k) => buildSubLattice(board, profiles, box, k, maxLatticeNodes)).find((other): other is Lattice => other !== null));
       const canGoOn = (): boolean => passes < maxPasses && expansions < effortLeft;
       const missingOn = (nets: ReadonlySet<NetId>): NetConnectivity[] => unroutedOn(derived).filter(({ net }) => nets.has(net));
       const countUnrouted = (): number => unroutedOn(derived).reduce((sum, { unrouted }) => sum + unrouted, 0);
@@ -543,6 +573,8 @@ export function createRouteSession(
             onProgress?.({ ...progress, phase: 'route', pass: passesBefore + progress.pass, netsTotal: toRoute.size, netsRouted: routedBefore + progress.netsRouted, expansions: expansionsBefore + progress.expansions }),
         });
         [passes, expansions] = [passesBefore + result.passes, expansionsBefore + result.expansions];
+        spent.lattice += session.timings.lattice;
+        spent.padAccess += session.timings.padAccess;
         refinedPitch = Math.min(refinedPitch, session.pitch);
         if (result.stoppedBy !== 'converged') outcome = result.stoppedBy;
         return session.copper();
@@ -594,14 +626,26 @@ export function createRouteSession(
     await clock.checkpoint();
     return { stoppedBy, passes, expansions };
   };
+  const run = async (hooks: RouteHooks): ReturnType<RouteSession['run']> => {
+    const [begin, latticeBefore, accessBefore] = [timer.elapsedMs(), spent.lattice, spent.padAccess];
+    try {
+      return await runPasses(hooks);
+    } finally {
+      spent.negotiate += Math.max(0, timer.elapsedMs() - begin - (spent.lattice - latticeBefore) - (spent.padAccess - accessBefore));
+    }
+  };
 
   return {
     run,
     wiring: () => {
-      if (batches !== null) lastCleaned = batchWiring(batches);
-      else lastCleaned = routed.size === 0 ? EMPTY_WIRING : cleanupWiring(board, toWiring(prepare(), [...routed.values()]), widthOf);
-      lastTuned = tuneLengths(board, rules, lastCleaned);
-      return lastTuned.wiring;
+      // Built before the clock of `cleanup` runs, which must not count the maps.
+      const context = batches === null && routed.size > 0 ? prepare() : undefined;
+      return timed('cleanup', () => {
+        if (batches !== null) lastCleaned = batchWiring(batches);
+        else lastCleaned = context === undefined ? EMPTY_WIRING : cleanupWiring(board, toWiring(context, [...routed.values()]), widthOf);
+        lastTuned = tuneLengths(board, rules, lastCleaned);
+        return lastTuned.wiring;
+      });
     },
     drop: (items) => {
       if (items.length === 0) return 0;
@@ -626,6 +670,9 @@ export function createRouteSession(
     },
     get diagnostics() {
       return lastTuned.diagnostics;
+    },
+    get timings() {
+      return { ...spent };
     },
   };
 }

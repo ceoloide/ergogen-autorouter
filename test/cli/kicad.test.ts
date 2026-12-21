@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type AutorouteOptions, type RuleOptions, autoroute } from '../../src/index.js';
 import { KICAD_DEFAULT_RULES, applySesToKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '../../src/kicad/index.js';
+import { withoutTimings } from '../helpers/result.js';
 import { board } from '../kicad/import/helpers.js';
 import { CompiledPackage } from './compile.js';
 
@@ -89,7 +90,7 @@ describe('kicad route', { timeout: 30_000 }, () => {
     expect(status).toBe(0);
     const options = { seed: 3, layerDirections: { 'F.Cu': 'horizontal' } } as const;
     const { ses, ...result } = await autoroute(kicadPcbToDsn(PCB), { ...KICAD_DEFAULT_RULES, ...options });
-    expect(JSON.parse(stdout)).toEqual(result);
+    expect(withoutTimings(JSON.parse(stdout))).toEqual(withoutTimings(result));
     expect(compiled.read('json.kicad_pcb')).toBe(applySesToKicadPcb(PCB, ses, KICAD_DEFAULT_RULES));
   });
 
