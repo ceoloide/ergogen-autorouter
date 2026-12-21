@@ -460,6 +460,16 @@ interface AutorouteResult {
   report: VerifyReport          // unrouted, nets[], routerIntroduced[], preExisting[], constraints[]
   diagnostics: Diagnostic[]
   stats: { passes: number; expansions: number; pitchNm: number }
+  timings?: RoutePhaseTimings   // T31a: wall-clock ms per phase; measurements, not deterministic
+  board?: BoardMetrics          // T31a: a summary of the board; deterministic
+}
+interface RoutePhaseTimings {   // T31a: milliseconds; observational, the routing never reads it
+  readonly parse: number; readonly lattice: number; readonly padAccess: number; readonly negotiate: number
+  readonly cleanup: number; readonly verify: number; readonly total: number
+}
+interface BoardMetrics {        // T31a: observational
+  readonly nets: number; readonly routableNets: number; readonly layers: number; readonly routableLayers: number
+  readonly widthUm: number; readonly heightUm: number   // of the outline, else of the pad copper
 }
 interface ConstraintIssue {     // M8: a length or skew that misses its target; never a violation
   kind: ConstraintKind          // 'length-min' | 'length-max' | 'length-match' | 'diff-pair-skew' | 'diff-pair-uncoupled'
@@ -474,7 +484,7 @@ interface ConstraintIssue {     // M8: a length or skew that misses its target; 
 - **One rule set.** The router and both verify functions take the same `RuleOptions`. The M7 fields rewrite the `Board` once, in `loadBoard(dsn, options)`, so every reader of class rules sees them; with none of them set the `Board` is the same object and every Phase 1 result is byte-identical. `minimums.width` also floors `minNeckWidth` in `resolveRules`.
 - **Advanced rules (M8, 0.1.0).** All five fields are optional and additive: with none of them set every result is byte-identical to 0.0.1, and every 0.0.1 caller compiles unchanged. They name nets and pins of the DSN; one that the board does not have is a `RangeError`. The advanced rules are typed options only; no DSN grammar carries them (see `docs/ROADMAP.md`). Creepage and the diff-pair gap are geometric: a breach is a `'creepage'` or `'diff-pair-gap'` violation, which the router never introduces. Lengths and skews are targets: `RouteSession.wiring()` runs `tuneLengths` after `cleanupWiring`, which adds 45° lobes where there is legal room, and what it cannot meet is a `length-unmet` or `skew-unmet` warning plus an entry of `VerifyReport.constraints`. The drop loop of `autoroute` reacts to `routerIntroduced` only, never to `constraints`; `session.drop()` maps a lengthened wire back to its connection, and the next `wiring()` tunes the rest again. `status` depends on `unrouted` only. `mergeRuleOptions` replaces each list of advanced rules as a whole.
 - **Layer directions.** `layerDirections` adds an integer surcharge to the base cost of a lattice move across the preferred axis. It never changes legality, the verifier ignores it, and without it the search is unchanged.
-- **Determinism.** The result is a pure function of (DSN text, options, library version) whenever `stoppedBy` is not `time`. Progress cadence and yielding never affect results.
+- **Determinism.** Whenever `stoppedBy` is not `time`, `ses`, `status`, `stats`, `report`, `diagnostics` and `board` are a pure function of (DSN text, options, library version). `timings` is the exception: it holds wall-clock measurements, which differ from run to run, so it is never part of a determinism comparison. Progress cadence and yielding never affect results.
 - **Cancellation.** The loop yields on a time slice and checks `signal` at each yield. Abort rejects with a `DOMException` named `AbortError`.
 - **Errors.** `DsnParseError` and `UnsupportedBoardError` carry diagnostics.
 
