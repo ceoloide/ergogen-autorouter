@@ -1,0 +1,29 @@
+(pcb tee.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  20000 0  20000 -12000  0 -12000  0 0))
+    (via Via)
+    (rule (width 250) (clearance 200))
+  )
+  (placement
+    (component Round (place U1 2000 -2000 front 0))
+    (component Round (place U2 8000 -2000 front 0))
+    (component Round (place U3 5000 -10000 front 0))
+  )
+  (library
+    (image Round
+      (pin Round 1 0 0)
+    )
+    (padstack Round (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins U1-1 U2-1 U3-1))
+  )
+  (wiring
+  )
+)

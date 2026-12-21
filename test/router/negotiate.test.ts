@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { verifySes } from '../../src/api.js';
+import { autoroute } from '../../src/autoroute.js';
 import { type Board, EMPTY_WIRING, type NetId, type Wiring } from '../../src/model/board.js';
 import { loadBoard } from '../../src/model/load.js';
 import { resolveRules } from '../../src/model/rules.js';
@@ -124,7 +126,7 @@ describe('a conflict', () => {
     expect([history.entry(entry.id) > 0, history.wire(0, 0, entry.column)]).toEqual([true, 0]);
   });
 
-  it('makes its place and the nodes around it more expensive, and leaves the rest alone', () => {
+  it('makes its place and the nodes of its track around it more expensive, and leaves the rest alone', () => {
     const { context, A, B } = setUp();
     const { lattice, occupancy, profiles } = context;
     const { history } = occupancy;
@@ -135,7 +137,10 @@ describe('a conflict', () => {
     recordConflict(context, across);
     const once = at(40, -50);
     expect(once).toBeGreaterThan(0);
-    expect([at(40, -50 + lattice.k), at(40, -50 - lattice.k)]).toEqual([once, once]);
+    // Half a track of the finest class on either side, and not the tracks beside it, where the wire could go instead.
+    const half = lattice.k / 2;
+    expect([at(40, -50 + half), at(40, -50 - half)]).toEqual([once, once]);
+    expect([at(40, -50 + half + 1), at(40, -50 - half - 1)]).toEqual([0, 0]);
     expect([at(20, -50), at(40, -60), at(40, -50, 1), history.via(profiles.viaOf(A), columnOf(lattice, 40, -50))]).toEqual([0, 0, 0, 0]);
     recordConflict(context, across);
     expect(at(40, -50)).toBe(2 * once);
@@ -228,6 +233,19 @@ describe('negotiation', () => {
     expect(routedIn(2)).toBeLessThanOrEqual(reports.find(({ pass }) => pass === 2)?.conflicts ?? 0);
     expect(reports.at(-1)).toMatchObject({ phase: 'finalize', conflicts: 0 });
   });
+
+  it('spreads nets that cross each other over the tracks of a channel that just holds them, cleanly and in few passes', async () => {
+    // The channel is 1200 µm wide: two tracks of wires of 200 µm with 200 µm of clearance on each layer, for four nets. A
+    // history that also covers the tracks beside each conflict takes 130 passes over these seeds.
+    const dsn = readFixture('router/negotiate/capacity-channel.dsn');
+    let passes = 0;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const result = await autoroute(dsn, { seed });
+      expect([result.status, verifySes(dsn, result.ses).routerIntroduced]).toEqual(['complete', []]);
+      passes += result.stats.passes;
+    }
+    expect(passes).toBeLessThan(110);
+  }, 120_000);
 
   it('moves to half the pitch when it stagnates, if the lattice may have so many nodes', async () => {
     const board = boardOf('negotiate/narrow-channel');

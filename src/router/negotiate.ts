@@ -119,11 +119,15 @@ export function recordConflict(context: RouterContext, connection: RoutedConnect
   const pair = connection.coupled === undefined ? undefined : profiles.pairs[connection.coupled.route.pair];
   const legs = pair === undefined ? [connection.net] : [pair.positive, pair.negative];
   const wireProfiles = new Set([...(pair === undefined ? [] : [pair.wire]), ...legs.map(profiles.wireOf)]);
+  // A track of the finest class is k nodes wide. The history covers the track that a single wire takes, and not those
+  // beside it, where it could go instead. The probe of a coupled pair covers both of its wires, so a whole track on
+  // either side of its centre line.
+  const reach = pair === undefined ? lattice.k / 2 : lattice.k;
   const places = [...nodes, ...escapes.flatMap(({ steps }) => steps)];
   for (const entry of entries) history.addEntry(entry, HISTORY_PER_CONFLICT);
   for (const layerSlot of lattice.layers.keys()) {
     const columns = places.filter((node) => node.layerSlot === layerSlot).map(({ column }) => column);
-    for (const column of columnsAround(lattice, columns)) {
+    for (const column of columnsAround(lattice, columns, reach)) {
       for (const wireProfile of wireProfiles) history.addWire(wireProfile, layerSlot, column, HISTORY_PER_CONFLICT);
     }
   }
@@ -136,17 +140,17 @@ export function recordConflict(context: RouterContext, connection: RoutedConnect
   ]);
   for (const viaProfile of new Set(viaProfiles.map(({ viaProfile }) => viaProfile))) {
     const columns = viaProfiles.filter((via) => via.viaProfile === viaProfile).map(({ column }) => column);
-    for (const column of columnsAround(lattice, columns)) history.addVia(viaProfile, column, HISTORY_PER_CONFLICT);
+    for (const column of columnsAround(lattice, columns, reach)) history.addVia(viaProfile, column, HISTORY_PER_CONFLICT);
   }
 }
 
-/** The columns at most a track of the finest class away from one of `columns`, along both axes. */
-function columnsAround({ nx, ny, k }: Lattice, columns: readonly number[]): ReadonlySet<number> {
+/** The columns at most `reach` nodes away from one of `columns`, along both axes. */
+function columnsAround({ nx, ny }: Lattice, columns: readonly number[], reach: number): ReadonlySet<number> {
   const around = new Set<number>();
   for (const column of columns) {
     const [x, y] = [column % nx, Math.floor(column / nx)];
-    for (let toY = Math.max(0, y - k); toY <= Math.min(ny - 1, y + k); toY++) {
-      for (let toX = Math.max(0, x - k); toX <= Math.min(nx - 1, x + k); toX++) around.add(toY * nx + toX);
+    for (let toY = Math.max(0, y - reach); toY <= Math.min(ny - 1, y + reach); toY++) {
+      for (let toX = Math.max(0, x - reach); toX <= Math.min(nx - 1, x + reach); toX++) around.add(toY * nx + toX);
     }
   }
   return around;

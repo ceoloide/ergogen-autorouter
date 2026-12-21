@@ -1,0 +1,39 @@
+(pcb capacity-channel.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  10000 0  10000 -10000  0 -10000  0 0))
+    (keepout "" (polygon signal 0  300 -4000  4200 -4000  4200 -6000  300 -6000  300 -4000))
+    (keepout "" (polygon signal 0  5400 -4000  9700 -4000  9700 -6000  5400 -6000  5400 -4000))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Dot a1 3000 -2000)
+      (pin Dot a2 7000 -8000)
+      (pin Dot b1 5000 -1500)
+      (pin Dot b2 5000 -8500)
+      (pin Dot c1 7000 -2000)
+      (pin Dot c2 3000 -8000)
+      (pin Dot d1 4000 -1000)
+      (pin Dot d2 6000 -9000)
+    )
+    (padstack Dot (shape (circle F.Cu 600) ) (shape (circle B.Cu 600)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+    (net C (pins J1-c1 J1-c2))
+    (net D (pins J1-d1 J1-d2))
+  )
+  (wiring
+  )
+)

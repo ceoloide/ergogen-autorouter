@@ -1,0 +1,39 @@
+(pcb crowded-landing.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+    (boundary (path pcb 0  0 0  20000 0  20000 -12000  0 -12000  0 0))
+    (via Via)
+    (rule (width 250) (clearance 200))
+  )
+  (placement
+    (component Jumper (place J1 10000 -6000 front 0))
+    (component Round (place U2 3000 -6000 front 0))
+    (component Round (place U3 17000 -6000 front 0))
+  )
+  (library
+    (image Jumper
+      (pin Cust[F.Cu]Pad_100.000000x100.000000_1400.000000x800.000000_6_um_0123456789ABCDEF a1 0 0)
+      (pin Notched b1 700 0)
+    )
+    (image Round
+      (pin Round 1 0 0)
+    )
+    (padstack Cust[F.Cu]Pad_100.000000x100.000000_1400.000000x800.000000_6_um_0123456789ABCDEF
+      (shape (polygon F.Cu 0  -1000 400  100 400  400 0  100 -400  -1000 -400  -1000 400))
+      (attach off)
+    )
+    (padstack Notched (shape (rect F.Cu -575 -400 575 400)) (attach off))
+    (padstack Round (shape (circle F.Cu 800)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (shape (circle B.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 U2-1))
+    (net B (pins J1-b1 U3-1))
+  )
+  (wiring
+  )
+)
