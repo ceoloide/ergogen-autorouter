@@ -394,7 +394,7 @@ describe('the escapes of a coupled pair', () => {
     expect(conflictsOf(context, legs[0])).toBeGreaterThan(0);
     expect(conflictsOf(context, legs[1])).toBe(conflictsOf(context, legs[0]));
     // At the price of that conflict, the pair leaves its pads another way, which keeps the clearance from the wire.
-    recordConflict(context, legs[0]);
+    recordConflict(context, legs[0], false);
     for (const leg of legs) context.occupancy.unstamp({ net: leg.net, connections: [leg] });
     const again = coupledLegs(context, 0);
     const [a, b] = [pointOf(ix, iy, pitch), pointOf(ix, iy + 1, pitch)];
@@ -479,7 +479,7 @@ describe('a conflict of a coupled pair', () => {
     const [ix, iy] = [lattice.ix0 + (via.column % lattice.nx), lattice.iy0 + Math.floor(via.column / lattice.nx)];
     stamp(context, along(context, bp, 0, [-3, -2, -1, 0, 1, 2, 3].map((dy) => [ix, iy + dy] as const)));
     expect(conflictsOf(context, legs[0])).toBeGreaterThan(0);
-    recordConflict(context, legs[0]);
+    recordConflict(context, legs[0], false);
     const { history } = occupancy;
     const columns = Array.from({ length: lattice.nx * lattice.ny }, (_, column) => column);
     for (const slot of lattice.layers.keys()) {
@@ -487,7 +487,7 @@ describe('a conflict of a coupled pair', () => {
     }
     expect(columns.some((column) => history.wire(pair.wire, 0, column) > 0)).toBe(true);
     // The probe covers both wires of the pair, so the history reaches a whole track of the finest class from its centre
-    // line and its escapes, where that of a single wire reaches half of one.
+    // line and its escapes, where that of a single wire reaches half of one unless it covers the tracks beside it too.
     const route = legs[0].coupled?.route;
     const centre = [...(route?.steps ?? []), ...(route?.escapes.flatMap(({ steps }) => steps) ?? [])].map(({ column }) => column);
     const nodesApart = (a: number, b: number): number =>

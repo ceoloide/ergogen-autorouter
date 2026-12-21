@@ -108,9 +108,10 @@ export function crowdedPadsOf(context: RouterContext, connection: RoutedConnecti
 
 /**
  * Makes the places where a connection is too close to other nets more expensive for good, and the nodes around them
- * as well. Otherwise the nets would move their conflict by a single node in every pass.
+ * as well. Otherwise the nets would move their conflict by a single node in every pass. With `beside`, the history of a
+ * single wire also covers the tracks beside its own.
  */
-export function recordConflict(context: RouterContext, connection: RoutedConnection): void {
+export function recordConflict(context: RouterContext, connection: RoutedConnection, beside: boolean): void {
   const { profiles, lattice, occupancy } = context;
   const { history } = occupancy;
   const { entries, nodes, vias, escapes } = crowdedPlaces(context, connection);
@@ -119,10 +120,10 @@ export function recordConflict(context: RouterContext, connection: RoutedConnect
   const pair = connection.coupled === undefined ? undefined : profiles.pairs[connection.coupled.route.pair];
   const legs = pair === undefined ? [connection.net] : [pair.positive, pair.negative];
   const wireProfiles = new Set([...(pair === undefined ? [] : [pair.wire]), ...legs.map(profiles.wireOf)]);
-  // A track of the finest class is k nodes wide. The history covers the track that a single wire takes, and not those
-  // beside it, where it could go instead. The probe of a coupled pair covers both of its wires, so a whole track on
-  // either side of its centre line.
-  const reach = pair === undefined ? lattice.k / 2 : lattice.k;
+  // A track of the finest class is k nodes wide. The history covers the track that a single wire takes, half a track on
+  // either side, and with `beside` the tracks beside it up to their centre lines. The probe of a coupled pair covers
+  // both of its wires, so a whole track on either side of its centre line.
+  const reach = pair === undefined && !beside ? lattice.k / 2 : lattice.k;
   const places = [...nodes, ...escapes.flatMap(({ steps }) => steps)];
   for (const entry of entries) history.addEntry(entry, HISTORY_PER_CONFLICT);
   for (const layerSlot of lattice.layers.keys()) {

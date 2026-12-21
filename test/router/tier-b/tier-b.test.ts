@@ -68,7 +68,7 @@ describe('a neck that leads straight to a via', () => {
 
     occupancy.stamp({ net: A, connections: [down] });
     expect([occupancy.wire(profiles.wireOf(A), 0, origin), conflictsOf(context, down), conflictsOf(context, passing)]).toEqual([2, 0, 0]);
-    recordConflict(context, down);
+    recordConflict(context, down, true);
     expect(occupancy.history.wire(profiles.wireOf(A), 0, origin)).toBe(0);
     occupancy.unstamp({ net: A, connections: [down] });
 
