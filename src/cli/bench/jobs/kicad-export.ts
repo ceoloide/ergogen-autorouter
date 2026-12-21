@@ -6,7 +6,7 @@ import { buildGridIndex } from '../../../geom/grid-index.js';
 import { type Point, cross } from '../../../geom/point.js';
 import { type BBox, type Shape, bbox } from '../../../geom/shapes.js';
 import { umToUnits } from '../../../geom/units.js';
-import { UNITS_PER_MM } from '../../../kicad/outline.js';
+import { UNITS_PER_MM, boardTransform } from '../../../kicad/outline.js';
 import { KICAD_DEFAULT_RULES, exportKicadPcb, footprintPads } from '../../../kicad/export.js';
 import { parseKicadPcb } from '../../../kicad/parse.js';
 import { type Board, EMPTY_WIRING, type Pad } from '../../../model/board.js';
@@ -51,33 +51,71 @@ export const PROJECT_RULES = 'rules of the project file';
 /** At most this many messages per kind of mismatch; the rest are counted. */
 const MESSAGES = 5;
 
+/** The values of a net class of a project file, in units; absent where the class leaves them to `Default`. */
+interface ProjectClass {
+  readonly width?: number;
+  readonly clearance?: number;
+  readonly viaDiameter?: number;
+  readonly viaDrill?: number;
+}
+
 /**
  * What KiCad reads from a board's project file, `unrouted.kicad_pro` next to it, and writes into its DSN: the hole
- * clearance in units, and the net classes as `Board.defaults` and `Board.classes` hold them. A `.kicad_pcb` has
- * neither, so the export writes KiCad's defaults instead.
+ * clearance in units, and the net classes. A `.kicad_pcb` has neither, so the export writes KiCad's defaults instead.
  */
 interface Project {
   readonly holeClearance: number;
-  readonly defaults: Pick<Board['defaults'], 'width' | 'clearance'>;
-  readonly classes: readonly (readonly [string, number, number, string])[];
+  /** By name, `Default` included. */
+  readonly classes: ReadonlyMap<string, ProjectClass>;
+  /** The net classes that nets are assigned to by name or by pattern, whether the file defines them or not. */
+  readonly assigned: ReadonlySet<string>;
 }
 
-function readProject(root: string, pcbPath: string, layerCount: number): Project | undefined {
+function readProject(root: string, pcbPath: string): Project | undefined {
   const path = join(dirname(pcbPath), 'unrouted.kicad_pro');
   if (!existsSync(path)) return undefined;
   const project: unknown = JSON.parse(openCorpusFile([root], path));
-  const units = (mm: number): number => umToUnits(mm * 1000);
-  const classes = listAt(objectAt(project, 'net_settings'), 'classes').map((entry) => {
-    const name = stringAt(entry, 'name');
-    const via = viaPadstackName(layerCount, units(numberAt(entry, 'via_diameter')), units(numberAt(entry, 'via_drill')));
-    return [name === 'Default' ? 'kicad_default' : name, units(numberAt(entry, 'track_width')), units(numberAt(entry, 'clearance')), via] as const;
-  });
-  const fallback = classes.find(([name]) => name === 'kicad_default');
+  const has = (value: unknown, key: string): boolean => typeof value === 'object' && value !== null && (Object.getOwnPropertyDescriptor(value, key)?.value ?? null) !== null;
+  const units = (value: unknown, key: string): number | undefined => (has(value, key) ? umToUnits(numberAt(value, key) * 1000) : undefined);
+  const settings = objectAt(project, 'net_settings');
+  const classes = new Map(
+    listAt(settings, 'classes').map((entry) => {
+      const values = { width: units(entry, 'track_width'), clearance: units(entry, 'clearance'), viaDiameter: units(entry, 'via_diameter'), viaDrill: units(entry, 'via_drill') };
+      return [stringAt(entry, 'name'), Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined))] as const;
+    }),
+  );
+  const byName = has(settings, 'netclass_assignments') ? Object.values(objectAt(settings, 'netclass_assignments')) : [];
+  const byPattern = has(settings, 'netclass_patterns') ? listAt(settings, 'netclass_patterns').map((entry) => stringAt(entry, 'netclass')) : [];
+  const assigned = new Set([...byName.flatMap((names: unknown) => (Array.isArray(names) ? names.filter((name) => typeof name === 'string') : [])), ...byPattern]);
   return {
-    holeClearance: units(numberAt(objectAt(objectAt(objectAt(project, 'board'), 'design_settings'), 'rules'), 'min_hole_clearance')),
-    defaults: { width: fallback?.[1] ?? NaN, clearance: fallback?.[2] ?? NaN },
+    holeClearance: umToUnits(numberAt(objectAt(objectAt(objectAt(project, 'board'), 'design_settings'), 'rules'), 'min_hole_clearance') * 1000),
     classes,
+    assigned,
   };
+}
+
+/**
+ * Whether the rules of the board are those that KiCad writes from the project file. The defaults are those of the
+ * class `Default`, with the smd_smd clearance a quarter of its clearance. A net class of the board is written for each
+ * class that has nets, and only for those: one class, or `Default` as `kicad_default`, or classes joined by commas,
+ * such as `Power,Default`, where each value is that of the first class that sets it. A class that nets are assigned
+ * to but that the file does not define sets nothing.
+ */
+function rulesOfProject(project: Project, board: Board): boolean {
+  const resolve = (names: readonly string[]): Required<ProjectClass> | undefined => {
+    const classes = names.map((name) => project.classes.get(name) ?? (project.assigned.has(name) ? {} : undefined));
+    if (classes.some((entry) => entry === undefined)) return undefined;
+    const value = (key: keyof ProjectClass): number => classes.find((entry) => entry?.[key] !== undefined)?.[key] ?? NaN;
+    return { width: value('width'), clearance: value('clearance'), viaDiameter: value('viaDiameter'), viaDrill: value('viaDrill') };
+  };
+  const fallback = resolve(['Default']);
+  const { defaults } = board;
+  if (fallback === undefined || defaults.width !== fallback.width || defaults.clearance !== fallback.clearance || defaults.smdSmdClearance !== fallback.clearance / 4) return false;
+  return board.classes.every(({ name, width, clearance, via }) => {
+    const expected = resolve(name === 'kicad_default' ? ['Default'] : name.split(','));
+    const padstack = expected === undefined ? undefined : viaPadstackName(board.layers.length, expected.viaDiameter, expected.viaDrill);
+    return expected !== undefined && width === expected.width && clearance === expected.clearance && board.vias[via]?.name === padstack;
+  });
 }
 
 /**
@@ -101,9 +139,13 @@ export function run({ dsnPath, args }: BoardJob): KicadExportResult {
   const curved = new Set(exportedPads.flatMap(({ ref, pins }) => pins.filter((pin) => pin.curved).map(({ name }) => `${ref}\u0000${name}`)));
   // The pins of unplated pads with copper beyond their drill, which the export drills and the reference does not.
   const drilled = new Set(exportedPads.flatMap(({ ref, pins, holes }) => pins.filter(({ pad }) => holes.some((hole) => hole.pad === pad)).map(({ name }) => `${ref}\u0000${name}`)));
-  const project = readProject(root, pcbPath, ours.layers.length);
+  // KiCad writes a round pad without copper or drill as a hole of drill 0, which the export leaves out: it holds nothing.
+  const undrilled = parsed.pcb.footprints.flatMap(({ at, pads }) =>
+    pads.filter((pad) => pad.shape === 'circle' && pad.copper.length === 0 && pad.drill === undefined).map((pad) => boardTransform(at)(pad.at)),
+  );
+  const project = readProject(root, pcbPath);
   const enlargement = Number.parseInt(reference.host.version ?? '0', 10) >= 10 ? (project?.holeClearance ?? HOLE_ENLARGEMENT) : 0;
-  const compare = new Comparison(ours, reference, (pad) => curved.has(`${pad.ref}\u0000${pad.pin}`), (pad) => drilled.has(`${pad.ref}\u0000${pad.pin}`), enlargement, project);
+  const compare = new Comparison(ours, reference, (pad) => curved.has(`${pad.ref}\u0000${pad.pin}`), (pad) => drilled.has(`${pad.ref}\u0000${pad.pin}`), undrilled, enlargement, project);
   compare.all(warnings['kicad-outline-missing'] !== undefined);
 
   const ourRules: RuleOptions = enlargement === 0 ? {} : { holeClearance: (ours.defaults.clearance + enlargement) / 10 };
@@ -255,6 +297,8 @@ class Comparison {
     private readonly isCurved: (pad: Pad) => boolean,
     /** Whether our pad is an unplated pad with copper beyond its drill, which only our board has a hole for. */
     private readonly isDrilled: (pad: Pad) => boolean,
+    /** The centres of the round pads without copper or drill. */
+    private readonly undrilled: readonly Point[],
     /** How much larger the reference writes the radius of an unplated hole. */
     private readonly enlargement: number,
     private readonly project: Project | undefined,
@@ -292,14 +336,11 @@ class Comparison {
     const { ours, reference } = this;
     const layers = (board: Board): string => JSON.stringify(board.layers.map(({ name, type, routable }) => [name, type, routable]));
     if (layers(ours) !== layers(reference)) this.mismatch('layers', `${layers(ours)}, the reference has ${layers(reference)}`);
-    const classesOf = (board: Board): (readonly unknown[])[] => board.classes.map(({ name, width, clearance, via }) => [name, width, clearance, board.vias[via]?.name]);
-    const classes = (board: Board): string => JSON.stringify({ defaults: board.defaults, classes: classesOf(board) });
-    // The reference has the net classes of the project file, in an order of its own; the export cannot read them.
-    const unordered = (defaults: object, list: readonly (readonly unknown[])[]): string => JSON.stringify({ defaults, classes: list.map((entry) => JSON.stringify(entry)).sort() });
+    const classes = (board: Board): string =>
+      JSON.stringify({ defaults: board.defaults, classes: board.classes.map(({ name, width, clearance, via }) => [name, width, clearance, board.vias[via]?.name]) });
+    // The reference has the net classes of the project file; the export cannot read them.
     if (classes(ours) !== classes(reference)) {
-      const { project } = this;
-      const fromProject = project !== undefined && unordered({ ...ours.defaults, ...project.defaults }, project.classes) === unordered(reference.defaults, classesOf(reference));
-      if (fromProject) this.count(PROJECT_RULES);
+      if (this.project !== undefined && rulesOfProject(this.project, reference)) this.count(PROJECT_RULES);
       else this.mismatch('rules', `${classes(ours)}, the reference has ${classes(reference)}`);
     }
     const used = (board: Board): string[] => {
@@ -379,12 +420,14 @@ class Comparison {
   /**
    * Same centres; the reference's radius is ours plus the enlargement of KiCad 10 (B12). The reference writes an unplated
    * pad with copper beyond its drill as that copper alone, so our hole without a counterpart centred in the copper of such
-   * a pad is its drill.
+   * a pad is its drill. It writes an unplated slot that is not a pin as the circle around it, which our circles of the
+   * slot reach to within 10 µm, and a round pad without copper or drill as a hole of drill 0.
    */
   private holes(slotHoles: ReadonlySet<number>): void {
     const { ours, reference, enlargement } = this;
     const centre = (shape: Shape): Point => (shape.skeleton.kind === 'point' ? shape.skeleton.at : { x: NaN, y: NaN });
     const unmatched = new Set(reference.holes.map((_, index) => index));
+    const extra = new Set<number>();
     let drills = 0;
     ours.holes.forEach(({ shape }, index) => {
       if (slotHoles.has(index)) return;
@@ -394,14 +437,38 @@ class Comparison {
       });
       if (match !== undefined) unmatched.delete(match);
       else if (ours.pads.some((pad) => this.isDrilled(pad) && pad.copper.some((copper) => contains(copper.shape, centre(shape))))) drills++;
-      else this.mismatch('holes', `the hole of radius ${shape.radius / 10} µm at ${mm(centre(shape))} has no counterpart`);
+      else extra.add(index);
     });
+    const missing: string[] = [];
+    let circles = 0;
+    let slots = 0;
+    let undrilled = 0;
     for (const index of unmatched) {
-      const shape = reference.holes[index]?.shape;
-      if (shape !== undefined) this.mismatch('holes', `the reference's hole of radius ${shape.radius / 10} µm at ${mm(centre(shape))} has no counterpart`);
+      const theirs = reference.holes[index]?.shape;
+      if (theirs === undefined) continue;
+      const radius = theirs.radius - enlargement;
+      // How far one of our holes reaches from the centre of the reference's.
+      const reach = (hole: number): number => {
+        const shape = ours.holes[hole]?.shape;
+        return shape === undefined ? Infinity : pointSkeletonDistance(centre(theirs), shape.skeleton) + shape.radius;
+      };
+      const within = [...extra].filter((hole) => reach(hole) <= radius + CURVED);
+      if (Math.abs(radius) <= 1 && this.undrilled.some((at) => near(at, centre(theirs), EXACT))) undrilled++;
+      else if (within.length > 1 && Math.max(...within.map(reach)) >= radius - CURVED) {
+        for (const hole of within) extra.delete(hole);
+        circles += within.length;
+        slots++;
+      } else missing.push(`the reference's hole of radius ${theirs.radius / 10} µm at ${mm(centre(theirs))} has no counterpart`);
     }
-    this.count('holes', ours.holes.length - slotHoles.size - drills);
+    for (const index of extra) {
+      const shape = ours.holes[index]?.shape;
+      if (shape !== undefined) this.mismatch('holes', `the hole of radius ${shape.radius / 10} µm at ${mm(centre(shape))} has no counterpart`);
+    }
+    for (const message of missing) this.mismatch('holes', message);
+    this.count('holes', ours.holes.length - slotHoles.size - drills - circles);
     this.count('drills of unplated pads with copper', drills);
+    this.count('slots written as the circle around them', slots);
+    this.count('round pads without copper written as holes of drill 0', undrilled);
   }
 
   /** Two-point segments and vias one to one, by net, layer, and width or padstack, with ends within 1 µm (B20). */

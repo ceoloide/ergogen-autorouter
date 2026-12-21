@@ -25,6 +25,10 @@ describe('exportKicadPcb: errors', () => {
     expect(errorCodes(board('(segment (start 1 1) (end 2 1) (width 0.2) (layer "F.Paste"))'))).toEqual(['kicad-layers-unsupported']);
   });
 
+  it('reports kicad-layer-duplicate for two copper layers that the DSN would name alike', () => {
+    expect(errorCodes(board(footprint('U1', '10 10', PAD), '(0 "F.Cu" signal "B.Cu") (2 "B.Cu" signal)'))).toEqual(['kicad-layer-duplicate']);
+  });
+
   it('reports kicad-duplicate-reference for two footprints with one reference', () => {
     expect(errorCodes(board(`${footprint('U1', '10 10', PAD)} ${footprint('U1', '20 10', PAD)}`))).toEqual(['kicad-duplicate-reference']);
   });
@@ -97,6 +101,21 @@ describe('exportKicadPcb: the mapping', () => {
       ['SW-1', '', 'N3'],
       ['U 2', '1', 'A'],
     ]);
+  });
+
+  it('names the copper layers by their user names, as KiCad does, wherever the DSN names a layer', () => {
+    const pads = `${PAD} (pad "2" thru_hole circle (at 3 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net "A")) (pad "" np_thru_hole circle (at 6 0) (size 1 1) (drill 1) (layers "*.Cu"))`;
+    const tracks = '(segment (start 1 1) (end 2 1) (width 0.2) (layer "B.Cu") (net "A")) (via (at 2 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A"))';
+    const zone = '(zone (net "A") (layer "F.Cu") (polygon (pts (xy 30 30) (xy 35 30) (xy 35 35))))';
+    const body = `${footprint('U1', '10 10', pads)} ${footprint('U2', '20 10', PAD.replace('"F.Cu"', '"B.Cu"'), 'B')} ${tracks} ${zone}`;
+    const { dsn, board: built } = exported(board(body, '(0 "F.Cu" signal "Front") (2 "B.Cu" signal "Back")'));
+    expect(dsn).not.toMatch(/[FB]\.Cu/);
+    expect(built.layers.map(({ name }) => name)).toEqual(['Front', 'Back']);
+    expect(padOf(built, 'U1', '2').copper.map(({ layer }) => layer)).toEqual([0, 1]);
+    expect(padOf(built, 'U2', '1').copper.map(({ layer }) => layer)).toEqual([1]);
+    expect(built.wiring.wires.map(({ layer }) => layer)).toEqual([1]);
+    expect(built.planes.map(({ layer }) => layer)).toEqual([0]);
+    expect(built.holes).toHaveLength(1);
   });
 
   it('exports a one-layer board', () => {

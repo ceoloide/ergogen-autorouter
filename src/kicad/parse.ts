@@ -181,7 +181,8 @@ class Reader {
       const rank = copperRank(name);
       if (rank === null) continue;
       if (layers.some(({ layer }) => layer.name === name)) this.error('kicad-layer-duplicate', `layer "${name}" is defined twice`, item.pos);
-      layers.push({ layer: { name, type: this.text(item, 1, 'layer type') }, rank });
+      const userName = atomsOf(item)[2]?.text;
+      layers.push({ layer: { name, type: this.text(item, 1, 'layer type'), ...(userName === undefined ? {} : { userName }) }, rank });
     }
     return layers.sort((a, b) => a.rank - b.rank).map(({ layer }) => layer);
   }

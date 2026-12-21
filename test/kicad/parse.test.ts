@@ -32,10 +32,10 @@ function board(body: string, { version = '20260206', table = '' } = {}): string 
 )`;
 }
 
-/** The parts of a board that do not depend on its format version or net dialect. */
+/** The parts of a board that do not depend on its format version or net dialect; the twins of KiCad 9 and 10 name F.Cu and B.Cu. */
 function content(pcb: KicadPcb): Omit<KicadPcb, 'version' | 'netDialect' | 'netCodes' | 'rootEnd'> {
-  const { version: _version, netDialect: _netDialect, netCodes: _netCodes, rootEnd: _rootEnd, ...rest } = pcb;
-  return rest;
+  const { version: _version, netDialect: _netDialect, netCodes: _netCodes, rootEnd: _rootEnd, copperLayers, ...rest } = pcb;
+  return { ...rest, copperLayers: copperLayers.map(({ name, type }) => ({ name, type })) };
 }
 
 describe('twin boards in both net dialects', () => {
@@ -76,13 +76,15 @@ describe('twin boards in both net dialects', () => {
   it('orders copper layers by name, never by ordinal', () => {
     // The 20241229 and 20260206 twins number B.Cu 2 and In1.Cu 4, and list B.Cu before In1.Cu.
     for (const pcb of [codes8, codes9, names10]) {
-      expect(pcb.copperLayers).toStrictEqual([
+      expect(pcb.copperLayers.map(({ name, type }) => ({ name, type }))).toStrictEqual([
         { name: 'F.Cu', type: 'signal' },
         { name: 'In1.Cu', type: 'signal' },
         { name: 'In2.Cu', type: 'power' },
         { name: 'B.Cu', type: 'signal' },
       ]);
     }
+    expect(codes8.copperLayers.map(({ userName }) => userName)).toEqual([undefined, undefined, undefined, undefined]);
+    for (const pcb of [codes9, names10]) expect(pcb.copperLayers.map(({ userName }) => userName)).toEqual(['Top', undefined, undefined, 'Bottom']);
   });
 
   it('resolves (net <code>), (net <code> <name>) and (net <name>) to names; (net 4 "1") is net "1"', () => {
@@ -170,6 +172,14 @@ describe('version policy (D1)', () => {
 
   it('refuses a board without (version …)', () => {
     expect(errorCodes('(kicad_pcb (layers (0 "F.Cu" signal)))')).toEqual(['kicad-version-missing']);
+  });
+
+  it('reads the user name of a copper layer that has one', () => {
+    const pcb = parseClean('(kicad_pcb (version 20260206) (layers (0 "F.Cu" signal "Front") (2 "B.Cu" signal) (5 "F.SilkS" user "F.Silkscreen")))');
+    expect(pcb.copperLayers).toStrictEqual([
+      { name: 'F.Cu', type: 'signal', userName: 'Front' },
+      { name: 'B.Cu', type: 'signal' },
+    ]);
   });
 });
 

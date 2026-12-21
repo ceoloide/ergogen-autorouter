@@ -43,6 +43,12 @@ describe('bench kicad-export', () => {
       ['no-net', 'ergogen-corpus'],
       ['project', 'corpus-harvest'],
       ['unexplained', 'corpus-harvest'],
+      ['composite', 'corpus-diy'],
+      ['undefined-class', 'corpus-diy'],
+      ['adhesive', 'corpus-diy'],
+      ['square-adhesive', 'corpus-diy'],
+      ['slot', 'corpus-diy'],
+      ['wide-slot', 'corpus-diy'],
     ].map(([board_id, priority]) => ({ board_id, priority }));
     compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: entries }));
     const reference = kicadPcbToDsn(pcb());
@@ -73,6 +79,51 @@ describe('bench kicad-export', () => {
       });
     board('project', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': project(0.25), 'unrouted.dsn': fromProject });
     board('unexplained', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': project(0.3), 'unrouted.dsn': fromProject });
+
+    // KiCad writes the default rule of class Default, with a quarter of its clearance between SMD pads, and a class for
+    // the nets of each set of classes: Power,Default where Power leaves its clearance to Default, and POWER,Default for
+    // a class that nets are assigned to but the file does not define. The class Spare has no nets and is not written.
+    const classes = (power: string): string =>
+      asKicad10(kicadPcbToDsn(vialess))
+        .replace('(clearance 200)\n      (clearance 50 (type smd_smd))', '(clearance 250)\n      (clearance 62.5 (type smd_smd))')
+        .replace(
+          '    (padstack Via[0-1]_600:300_um',
+          '    (padstack Via[0-1]_700:400_um\n      (shape (circle F.Cu 700))\n      (shape (circle B.Cu 700))\n      (attach off)\n    )\n    (padstack Via[0-1]_600:300_um',
+        )
+        .replace(
+          /    \(class kicad_default [\s\S]*?\n    \)\n/,
+          `    (class ${power} A (circuit (use_via Via[0-1]_700:400_um)) (rule (width 350) (clearance 250)))\n` +
+            '    (class POWER,Default B (circuit (use_via Via[0-1]_600:300_um)) (rule (width 200) (clearance 250)))\n',
+        );
+    const classProject = JSON.stringify({
+      board: { design_settings: { rules: { min_hole_clearance: 0.25 } } },
+      net_settings: {
+        classes: [
+          { name: 'Default', track_width: 0.2, clearance: 0.25, via_diameter: 0.6, via_drill: 0.3 },
+          { name: 'Power', track_width: 0.35, via_diameter: 0.7, via_drill: 0.4 },
+          { name: 'Spare', track_width: 0.5, clearance: 0.5, via_diameter: 0.8, via_drill: 0.4 },
+        ],
+        netclass_patterns: [{ netclass: 'Power', pattern: 'A' }],
+        netclass_assignments: { B: ['POWER'] },
+      },
+    });
+    board('composite', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': classProject, 'unrouted.dsn': classes('Power,Default') });
+    board('undefined-class', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': classProject, 'unrouted.dsn': classes('Battery,Default') });
+
+    // KiCad 10 writes a round pad without copper or drill as a hole of drill 0, larger by the hole clearance: as a hole of
+    // 0.5 mm. It does not write other pads without copper. Here on a turned footprint.
+    const cutout = (pad: string): string => `(footprint "Test:Cutout" (layer "F.Cu") (at 30 30 90) (property "Reference" "CS1" (at 0 0) (layer "F.SilkS")) ${pad})`;
+    const adhesive = (shape: string): string => pcb('0', cutout(`(pad "" smd ${shape} (at 1 2 90) (size 1.7 1.7) (layers "B.Adhes"))`));
+    const zeroDrill = asKicad10(kicadPcbToDsn(pcb('0', cutout('(pad "" np_thru_hole circle (at 1 2 90) (size 0.5 0.5) (drill 0.5) (layers "*.Cu"))'))));
+    board('adhesive', { 'unrouted.kicad_pcb': adhesive('circle'), 'unrouted.dsn': zeroDrill });
+    board('square-adhesive', { 'unrouted.kicad_pcb': adhesive('rect'), 'unrouted.dsn': zeroDrill });
+
+    // KiCad 10 writes an unplated slot of 2 × 1.5 mm that is not a pin as the circle around it, of 2 mm, larger by the
+    // hole clearance. In wide-slot, the circle is wider than the slot.
+    const slot = pcb('0', cutout('(pad "" np_thru_hole circle (at 1 2 270) (size 1.5 1.5) (drill oval 2 1.5) (layers "*.Cu" "*.Mask"))'));
+    const circle = (drill: string): string => kicadPcbToDsn(pcb('0', cutout(`(pad "" np_thru_hole circle (at 1 2) (size ${drill} ${drill}) (drill ${drill}) (layers "*.Cu"))`)));
+    board('slot', { 'unrouted.kicad_pcb': slot, 'unrouted.dsn': asKicad10(circle('2')) });
+    board('wide-slot', { 'unrouted.kicad_pcb': slot, 'unrouted.dsn': asKicad10(circle('2.4').replaceAll(/\(circle ([FB])\.Cu 2400 /g, '(circle $1.Cu 2900 ')) });
   });
   afterAll(() => compiled.remove());
 
@@ -124,6 +175,24 @@ describe('bench kicad-export', () => {
     expect(stdout).toMatch(/^FAILED unexplained \(committed\): rules: \{"defaults":\{"width":2000,/m);
     expect(stdout).toContain('passed: 1 of 2 boards\n');
     expect(status).toBe(1);
+  });
+
+  it('explains composite net classes, the SMD clearance and the holes that KiCad writes for pads without copper and slots', () => {
+    const { status, stdout } = bench('--ergogen-set', 'diy');
+    const rules = '  rules: the reference has the net classes of unrouted.kicad_pro, which the .kicad_pcb does not hold\n';
+    expect(stdout).toContain(`PASSED composite (committed)\n${rules}`);
+    expect(stdout).toMatch(/^FAILED undefined-class \(committed\): rules: /m);
+    expect(stdout).toContain('PASSED adhesive (committed)\n');
+    expect(stdout).toContain("FAILED square-adhesive (committed): holes: the reference's hole of radius 250 µm at (32, 29) mm has no counterpart\n");
+    expect(stdout).toContain('PASSED slot (committed)\n');
+    expect(stdout).toMatch(/^FAILED wide-slot \(committed\): holes: the hole of radius 755 µm at \(32, 28\.75\) mm has no counterpart\n/m);
+    expect(stdout).toMatch(/holes: the reference's hole of radius 1450 µm at \(32, 29\) mm has no counterpart\n/);
+    expect(stdout).toContain('passed: 3 of 6 boards\n');
+    expect(status).toBe(1);
+    const { records } = JSON.parse(compiled.read('bench-out/kicad-export.json')) as { records: { board: string; result: { compared: Record<string, number> } }[] };
+    const compared = (id: string): Record<string, number> => records.find(({ board: name }) => name === id)?.result.compared ?? {};
+    expect(compared('adhesive')).toMatchObject({ 'round pads without copper written as holes of drill 0': 1 });
+    expect(compared('slot')).toMatchObject({ 'slots written as the circle around them': 1, holes: 1 });
   });
 
   it('compares both variants, and fails a variant that is missing', () => {
