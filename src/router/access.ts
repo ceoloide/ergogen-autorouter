@@ -176,6 +176,7 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     const fullWidthFarther = (): Found[] => {
       const farReach = longReachOf(rules, profiles, center, net, copper);
       const fullWidth = necksAround(net, layerSlot, center, farReach, classWidth);
+      if (fullWidth(center, center) < classWidth) return [];
       const stride = Math.max(1, lattice.k / 4);
       return nodesAround(lattice, center, farReach).flatMap(({ column, at: end }) => {
         const isSampled = (column % lattice.nx) % stride === 0 && Math.floor(column / lattice.nx) % stride === 0;
@@ -201,9 +202,10 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     const firstEntry = entries.length;
     const necked = (kind: AccessKind): AccessKind =>
       entries.slice(firstEntry).some(({ end }) => planeContains(board, net, layer, end)) ? 'necked-to-plane' : kind;
+    // With no neck below the class width allowed, a pad that needs a neck has no segments near the centre at all.
     const nearCenter = inPad(center) ? entriesTo(() => center) : [];
-    const isNecked = nearCenter.length > 0 && !nearCenter.some(({ width, endsIn }) => width === classWidth && endsIn === 'node');
-    const fromCenter = addEntries('center', isNecked ? [...nearCenter, ...fullWidthFarther()] : nearCenter);
+    const needsFarther = inPad(center) && !nearCenter.some(({ width, endsIn }) => width === classWidth && endsIn === 'node');
+    const fromCenter = addEntries('center', needsFarther ? [...nearCenter, ...fullWidthFarther()] : nearCenter);
     if (fromCenter > 0) return fromCenter === classWidth ? 'full-width-center' : necked('necked-center');
     return addEntries('edge', entriesTo((end) => edgeAnchor(pieces, center, end))) > 0 ? necked('necked-edge') : 'none';
   };

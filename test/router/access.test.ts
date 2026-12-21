@@ -164,6 +164,13 @@ describe('a pad between others whose centre is off the lattice, where a wire of 
     expect(Math.min(...entries.map(({ anchor, end }) => Math.sqrt(sqDist(anchor, end))))).toBeGreaterThan(15000);
   });
 
+  it.each<RuleOptions>([{ minimums: { width: 250 } }, { minNeckWidth: 250 }])('gets the same entry segments when no neck below the full width is allowed: %o', (options) => {
+    // Without necks no segment near the centre is legal at all, which must not stop the search for those farther out.
+    const strict = accessOf(setup(loadBoard(dsn).board, options), 'a1');
+    const segments = (found: readonly EntrySegment[]): Omit<EntrySegment, 'id'>[] => found.map(({ id: _id, ...segment }) => segment);
+    expect([strict.kind, segments(strict.entries)]).toEqual([kind, segments(entries)]);
+  });
+
   it('is routed with wires of the full width only, cleanly', async () => {
     const result = await autoroute(dsn);
     expect([result.status, verifySes(dsn, result.ses).routerIntroduced]).toEqual(['complete', []]);
