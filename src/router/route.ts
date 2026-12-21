@@ -204,11 +204,6 @@ export function createRouteSession(
   };
   const inConflict = (context: RouterContext, nets: Iterable<NetId>): RoutedConnection[] =>
     [...nets].flatMap((net) => routed.get(net)?.connections ?? []).filter((connection) => conflictsOf(context, connection) > 0);
-  /** Pads within reach of a conflict that have not already been given long necks. */
-  const crowdedPads = (context: RouterContext): number[] => {
-    const pads = new Set(inConflict(context, routed.keys()).flatMap((connection) => crowdedPadsOf(context, connection)));
-    return [...pads].filter((pad) => !longNecks.has(pad));
-  };
   /** Rips the connection with the most conflicts until none has any. */
   const ripConflicts = (): void => {
     while (routed.size > 0) {
@@ -327,6 +322,11 @@ export function createRouteSession(
       return found.value.legs;
     };
     /**
+     * Pads within reach of a conflict in some pass since the conflicts were last at their fewest, when negotiation on a
+     * lattice other than the first last stopped for stagnation.
+     */
+    let crowdedWhenStuck: ReadonlySet<number> = new Set();
+    /**
      * Stops early for a cheaper search (`coarsen`), stagnation (`stuck`) or a connection blocked by fixed
      * copper (`missing`). On the last attempt, keeps routing the other nets even if a connection is blocked.
      */
@@ -334,6 +334,10 @@ export function createRouteSession(
       const context = prepare();
       const endpoints = fixedEndpoints(context);
       let [fewest, fewestAt] = [Infinity, 0];
+      /** Pads within reach of a conflict in some pass since `fewestAt`. */
+      let crowded = new Set<number>();
+      /** The connections whose conflicts the last pass recorded, by net. */
+      let recordedBefore = new Map<NetId, readonly RoutedConnection[]>();
       /** Whether this pass reroutes every net, and whether one has done so after the conflicts stopped going down. */
       let [isFull, hasRetried] = [true, false];
       for (let pass = 1; ; pass++) {
@@ -389,7 +393,10 @@ export function createRouteSession(
         }
         const found = inConflict(context, order);
         conflicts = found.length;
-        if (conflicts < fewest) [fewest, fewestAt] = [conflicts, pass];
+        if (conflicts < fewest) [fewest, fewestAt, crowded] = [conflicts, pass, new Set()];
+        // Which connections are in conflict changes from pass to pass, and so do the pads that a long neck could relieve.
+        const crowdedNow = isFirst ? [] : found.flatMap((connection) => crowdedPadsOf(context, connection));
+        for (const pad of crowdedNow) crowded.add(pad);
         const isMissing = countRouted() < toRoute.size;
         if (isMissing && !isLast) return 'missing';
         if (conflicts === 0) return 'converged';
@@ -401,25 +408,33 @@ export function createRouteSession(
         }
         isFull = false;
         if (pass - fewestAt >= (isFirst || isMissing ? PATIENCE : LAST_PATIENCE)) {
-          if (isFirst || hasRetried) return 'stuck';
+          if (isFirst || hasRetried) {
+            crowdedWhenStuck = crowded;
+            return 'stuck';
+          }
           // Nets that are not in conflict may hold the places that the others need. Once, all nets are routed anew at
           // the price that history has put on those places, and the patience starts over.
-          [isFull, hasRetried, fewest, fewestAt] = [true, true, conflicts, pass];
+          [isFull, hasRetried, fewest, fewestAt, crowded] = [true, true, conflicts, pass, new Set(crowdedNow)];
         }
         // On the coarse lattices (k = 4, where routing starts, and k = 2) the history of a conflict covers the tracks
         // beside the wire too, so that a crossing moves by a whole track from pass to pass. A finer lattice is used where
         // those stagnate or cannot pass, in channels that just hold their nets. The tracks beside a wire are the places
-        // that the nets must spread over there, so the history covers the track of the wire only. A crossing that creeps
-        // along so narrow a history keeps the conflicts from going down, and from the retry on the history is widened.
-        const beside = lattice.k <= 4 || hasRetried;
+        // that the nets must spread over there, so the history covers the track of the wire only. Where that did not move
+        // a conflict at all, because its net takes the same route as when the pass before recorded it, the history covers
+        // the tracks beside as well.
+        const isCoarse = lattice.k <= 4;
+        const recordedNow = new Map<NetId, RoutedConnection[]>();
         // Once for both nets of a coupled pair.
         const recorded = new Set<CoupledRoute>();
         for (const connection of found) {
           const route = connection.coupled?.route;
           if (route !== undefined && recorded.has(route)) continue;
           if (route !== undefined) recorded.add(route);
-          recordConflict(context, connection, beside);
+          const isUnmoved = (recordedBefore.get(connection.net) ?? []).some((before) => isSameRoute(before, connection));
+          recordConflict(context, connection, isCoarse || isUnmoved);
+          recordedNow.set(connection.net, [...(recordedNow.get(connection.net) ?? []), connection]);
         }
+        recordedBefore = recordedNow;
       }
     };
     const route = async (): Promise<StoppedBy> => {
@@ -440,7 +455,7 @@ export function createRouteSession(
         const outcome = hasAccess ? await negotiate(order, isFirst, isLast) : 'missing';
         const blocked = countMissing();
         if (hasAccess && blocked < open.blocked) open = { lattice, blocked };
-        const crowded = outcome === 'stuck' && !isFirst && !triedCrowded ? crowdedPads(prepare()) : [];
+        const crowded = outcome === 'stuck' && !isFirst && !triedCrowded ? [...crowdedWhenStuck].filter((pad) => !longNecks.has(pad)) : [];
         ripConflicts();
         if (best === null || countMissing() <= best.missing) best = { lattice, longNecks, nets: [...routed.values()], missing: countMissing() };
         if (outcome === 'coarsen') {
@@ -628,6 +643,12 @@ const LAST_PATIENCE = 30;
  * board that those attempts complete is routed the same as without regions.
  */
 const REGION_EFFORT_SHARE = 1;
+
+/** Whether two connections, of the same coupled route or of none, take the same steps between the same entry segments. */
+function isSameRoute(a: RoutedConnection, b: RoutedConnection): boolean {
+  if (a.coupled?.route !== b.coupled?.route || a.startEntry !== b.startEntry || a.endEntry !== b.endEntry || a.steps.length !== b.steps.length) return false;
+  return a.steps.every((step, index) => step.layerSlot === b.steps[index]?.layerSlot && step.column === b.steps[index]?.column);
+}
 
 const isOver = (clock: Clock, timeLimitMs: number | null): boolean => timeLimitMs !== null && clock.elapsedMs() >= timeLimitMs;
 

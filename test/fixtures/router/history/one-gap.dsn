@@ -1,0 +1,32 @@
+(pcb one-gap.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (boundary (path pcb 0  0 0  6000 0  6000 -4000  0 -4000  0 0))
+    (keepout "" (polygon signal 0  2900 0  3100 0  3100 -1600  2900 -1600  2900 0))
+    (keepout "" (polygon signal 0  2900 -2400  3100 -2400  3100 -4000  2900 -4000  2900 -2400))
+    (via Via)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component Pads (place J1 0 0 front 0))
+  )
+  (library
+    (image Pads
+      (pin Dot a1 1000 -1000)
+      (pin Dot a2 5000 -3000)
+      (pin Dot b1 1000 -3000)
+      (pin Dot b2 5000 -1000)
+    )
+    (padstack Dot (shape (circle F.Cu 600)) (attach off))
+    (padstack Via (shape (circle F.Cu 600)) (attach off))
+  )
+  (network
+    (net A (pins J1-a1 J1-a2))
+    (net B (pins J1-b1 J1-b2))
+  )
+  (wiring
+  )
+)

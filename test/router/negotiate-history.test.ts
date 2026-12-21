@@ -10,6 +10,9 @@ interface Recorded {
   readonly k: number;
   readonly beside: boolean;
   readonly pass: number;
+  readonly net: number;
+  /** The steps of the connection. */
+  readonly route: string;
 }
 
 /** Every conflict that negotiation records, with the pass that the session reported last. */
@@ -20,17 +23,19 @@ vi.mock('../../src/router/negotiate.js', async (importOriginal) => {
   return {
     ...original,
     recordConflict: (...args: Parameters<typeof original.recordConflict>): void => {
-      const [context, , beside] = args;
-      recorded.push({ k: context.lattice.k, beside, pass: at.pass });
+      const [context, { net, steps }, beside] = args;
+      const route = steps.map(({ layerSlot, column }) => `${layerSlot}:${column}`).join(' ');
+      recorded.push({ k: context.lattice.k, beside, pass: at.pass, net, route });
       original.recordConflict(...args);
     },
   };
 });
 
 describe('the history of a conflict', () => {
-  it('covers the tracks beside the wire on the first lattice, and on a finer one only once the conflicts stop going down', async () => {
-    // Walls from the board edge to each pad: A and B must cross on the only layer, so the conflict never goes away.
-    const { board } = loadBoard(readFixture('router/history/one-layer-crossing.dsn'));
+  it('covers the tracks beside the wire on the first lattice, and on a finer one where its net takes the same route again', async () => {
+    // A wall across the only layer leaves a gap that fits one wire, and A and B must both pass it, so the conflict never
+    // goes away.
+    const { board } = loadBoard(readFixture('router/history/one-gap.dsn'));
     const limits = { seed: 1, maxPasses: 60, effortLimit: Infinity, timeLimitMs: null, maxLatticeNodes: Infinity };
     const session = createRouteSession(board, resolveRules(board), netConnectivity(board, EMPTY_WIRING), limits);
     await session.run({
@@ -43,15 +48,12 @@ describe('the history of a conflict', () => {
     expect(first.length).toBeGreaterThan(0);
     expect(first.every(({ beside }) => beside)).toBe(true);
 
-    // The first lattice stagnates, and the session moves to a finer one.
+    // The first lattice stagnates, and the session moves to a finer one. There the history covers the track of the wire
+    // only, unless it did not move the conflict at all: its net takes the same route as when the pass before recorded it.
     const finer = recorded.filter(({ k }) => k === 8);
-    const widened = finer.findIndex(({ beside }) => beside);
-    expect(widened).toBeGreaterThan(0);
-    const [narrow, wide] = [finer.slice(0, widened), finer.slice(widened)];
-    expect([narrow.every(({ beside }) => !beside), wide.every(({ beside }) => beside)]).toEqual([true, true]);
-    // Many passes negotiate with the narrow history before the conflicts are taken to have stopped going down.
-    const passesOf = (calls: readonly Recorded[]): number => new Set(calls.map(({ pass }) => pass)).size;
-    expect(passesOf(narrow)).toBeGreaterThan(passesOf(first));
-    expect(Math.min(...wide.map(({ pass }) => pass))).toBeGreaterThan(Math.max(...narrow.map(({ pass }) => pass)));
+    const isRepeated = ({ pass, net, route }: Recorded): boolean =>
+      finer.some((before) => before.pass === pass - 1 && before.net === net && before.route === route);
+    expect(finer.map(isRepeated)).toEqual(finer.map(({ beside }) => beside));
+    expect([finer.some(({ beside }) => beside), finer.some(({ beside }) => !beside)]).toEqual([true, true]);
   }, 60_000);
 });
