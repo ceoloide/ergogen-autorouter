@@ -6,18 +6,29 @@ A PCB autorouter for [Ergogen UI](https://github.com/ceoloide/ergogen-gui), writ
 - Wires and vias that are already in the DSN, in `(wiring …)`, stay as they are and count as connections. Ergogen's reversible keyboard footprints rely on this.
 - Made and tested for boards with up to 4 routable layers, through vias, power planes, keep-outs and several net classes. Boards with more layers, blind and buried vias, creepage distances, differential pairs and length matching are supported as well (see [Advanced rules](#advanced-rules)).
 
-The package is not published yet (`"private": true`).
+## Status
 
-## Install and build
+All milestones M0–M10 are shipped. Against the benchmark corpora ([`docs/PERF_COMPARISON.md`](docs/PERF_COMPARISON.md) has the method, hardware and caveats):
+
+- PCBench: 996 of 996 boards route with no unrouted connection and no violation. The median is 1.39 s per board against 13.01 s for Freerouting 2.6.0.
+- `ergogen-bench`: 100 of 100 gated boards are clean, Corney Island Wired and Corney Island Wireless among them. The 7 secondary footprint-demo boards are reported, not gated; 5 of them are clean and 2 hit the 600 s budget on both routers.
+
+## Install
+
+The package is public as `@ceoloide/ergogen-autorouter`, version 0.1.0. Pick one of:
 
 ```sh
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
+# From npm
+pnpm add @ceoloide/ergogen-autorouter
+
+# From a GitHub Release tarball (https://github.com/ceoloide/ergogen-autorouter/releases)
+pnpm add ./ceoloide-ergogen-autorouter-0.1.0.tgz
+
+# From source
+pnpm install && pnpm build
 ```
 
-`pnpm build` writes the ES modules and their type declarations to `dist/`. The package has three entry points: `.` for the library, `./worker` for the Web Worker and `./kicad` for KiCad boards and design rules.
+The package ships `dist/`, this README and the license only. It is ESM, has no runtime dependencies and needs no credentials or registry token. It has three entry points: `@ceoloide/ergogen-autorouter`, `@ceoloide/ergogen-autorouter/worker` and `@ceoloide/ergogen-autorouter/kicad`. `package.json` carries `exports` for modern resolution and `typesVersions` so that TypeScript with `"moduleResolution": "node"` also finds the types of the `worker` and `kicad` subpaths.
 
 ## API
 
