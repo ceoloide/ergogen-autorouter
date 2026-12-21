@@ -51,6 +51,18 @@ describe('applySesToKicadPcb: the splice', () => {
     });
   }
 
+  it('writes the tracks of an SES that names the layers by their user names on the layers of the file', () => {
+    const pcb = board('names').replace('(0 "F.Cu" signal)', '(0 "F.Cu" signal "Front")').replace('(2 "B.Cu" signal)', '(2 "B.Cu" signal "Back")');
+    const text = sesWith({ A: [wireA([5, 5], [6, 5]), `(via Via[0-1]_600:300_um ${at(6, 5)})`, `(wire (path B.Cu 2500 ${at(6, 5)} ${at(7, 5)}))`] });
+    const block = [
+      '\t(segment (start 5 5) (end 6 5) (width 0.25) (layer "F.Cu") (net "A"))\n',
+      '\t(segment (start 6 5) (end 7 5) (width 0.25) (layer "B.Cu") (net "A"))\n',
+      '\t(via (at 6 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A"))\n',
+    ].join('');
+    const k = rootEnd(pcb);
+    expect(applySesToKicadPcb(pcb, text.replaceAll('F.Cu', 'Front').replaceAll('B.Cu', 'Back'))).toBe(pcb.slice(0, k) + block + pcb.slice(k));
+  });
+
   it('keeps the line ending of a CRLF file', () => {
     const pcb = board('names').replace(/\n/g, '\r\n');
     const out = applySesToKicadPcb(pcb, sesWith({ A: [wireA([5, 5], [6, 5])] }));

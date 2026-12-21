@@ -8,7 +8,7 @@ import { buildBoard } from '../model/build-board.js';
 import type { RuleOptions } from '../model/rules.js';
 import { viaPadstackName } from '../model/via-name.js';
 import { type CopperKeepout, copperKeepouts, padKeepouts } from './copper.js';
-import type { KicadFootprint, KicadPad, KicadPcb, KicadXY } from './document.js';
+import type { KicadCopperLayer, KicadFootprint, KicadPad, KicadPcb, KicadXY } from './document.js';
 import { KicadPcbError } from './errors.js';
 import { UNITS_PER_MM, boardOutline } from './outline.js';
 import { type PadCopper, type PadHole, exportPad } from './pads.js';
@@ -63,6 +63,9 @@ export function exportKicadPcb(pcb: KicadPcb): { document?: DsnDocument; diagnos
     return { diagnostics: [{ severity: 'error', code: 'kicad-number-out-of-bounds', message: error.message, path: 'kicad_pcb' }] };
   }
 }
+
+/** The name of a copper layer in the DSN: its user name, `Front` of `(0 "F.Cu" signal "Front")`, as KiCad writes it. */
+export const dsnLayerName = ({ name, userName }: KicadCopperLayer): string => userName ?? name;
 
 /** A pad that is exported as a pin, with its name: the pad number, made unique in the footprint as `<number>@<k>`. */
 export interface ExportedPin {
@@ -161,7 +164,10 @@ const toUnits = (text: Dec): number => decimalToUnits(text, UNITS_PER_MM);
 /** One export: its diagnostics and the names it has given out. */
 class Exporter {
   readonly diagnostics: Diagnostic[] = [];
+  /** The copper layers by their names in the file, which the items of the board refer to. */
   readonly layers: readonly string[];
+  /** The DSN name of each copper layer, by its name in the file. */
+  readonly dsnNames: ReadonlyMap<string, string>;
   readonly padstacks = new Map<string, DsnDocument['library']['padstacks'][number]>();
   readonly padstackIds = new Map<string, string>();
   readonly images = new Map<string, DsnDocument['library']['images'][number]>();
@@ -170,6 +176,7 @@ class Exporter {
 
   constructor(readonly pcb: KicadPcb) {
     this.layers = pcb.copperLayers.map(({ name }) => name);
+    this.dsnNames = new Map(pcb.copperLayers.map((layer) => [layer.name, dsnLayerName(layer)]));
     const { areas, diagnostics } = zoneAreas(pcb);
     this.zones = areas;
     this.diagnostics.push(...diagnostics);
@@ -182,6 +189,11 @@ class Exporter {
   /** A name that the DSN must hold, which cannot have a quote or a line break. */
   writable(name: string, what: string, path: string): void {
     if (UNWRITABLE.test(name)) this.error('kicad-name-unwritable', path, `the ${what} ${JSON.stringify(name)} cannot be written to a DSN file`);
+  }
+
+  /** The DSN name of a layer of the file; another name, such as `signal`, as it is. */
+  dsnLayer(name: string): string {
+    return this.dsnNames.get(name) ?? name;
   }
 
   hasErrors(): boolean {
@@ -206,7 +218,7 @@ class Exporter {
     const viaOf = (size: Dec, drill: Dec): string => viaPadstackName(this.layers.length, toUnits(size), toUnits(drill));
     const point = ({ x, y }: KicadXY): DsnXY => ({ x: um(x), y: um(y, true) });
     const wires = this.pcb.segments.map(({ start, end, width, layer }) => ({
-      shape: { kind: 'path', layer, width: um(width), points: [point(start), point(end)] } satisfies DsnShape,
+      shape: { kind: 'path', layer: this.dsnLayer(layer), width: um(width), points: [point(start), point(end)] } satisfies DsnShape,
       type: 'route',
     }));
     const viaItems = this.pcb.vias.map(({ at, size, drill }) => ({ padstack: viaOf(size, drill), at: point(at), type: 'route' }));
@@ -250,7 +262,11 @@ class Exporter {
     if (this.layers.length === 0 || this.layers.length > 4) {
       this.error('kicad-layers-unsupported', 'kicad_pcb/layers', `the board has ${this.layers.length} copper layers: only 1 to 4 can be exported`);
     }
-    for (const layer of this.layers) this.writable(layer, 'layer name', 'kicad_pcb/layers');
+    const dsnNames = [...this.dsnNames.values()];
+    for (const name of dsnNames) this.writable(name, 'layer name', 'kicad_pcb/layers');
+    if (new Set(dsnNames).size < dsnNames.length) {
+      this.error('kicad-layer-duplicate', 'kicad_pcb/layers', `two copper layers have one name in ${dsnNames.map((name) => JSON.stringify(name)).join(', ')}`);
+    }
     for (const arc of pcb.arcs) {
       this.error('kicad-arc-track-unsupported', 'kicad_pcb/arc', `the arc track on ${arc.layer} at (${arc.start.x}, ${arc.start.y}) mm cannot be exported`);
     }
@@ -292,7 +308,7 @@ class Exporter {
       const local = minus(decimal(pad.at.angle ?? '0'), angle);
       return normalAngle(front ? local : { digits: -local.digits, scale: local.scale });
     };
-    const imageLayer = (layer: string): string => (front ? layer : (this.layers[this.layers.length - 1 - this.layers.indexOf(layer)] ?? layer));
+    const imageLayer = (layer: string): string => this.dsnLayer(front ? layer : (this.layers[this.layers.length - 1 - this.layers.indexOf(layer)] ?? layer));
     const imagePoint = ({ x, y }: FinePoint): DsnXY => ({ x: unitsText(x), y: unitsText(front ? -y : y) });
 
     const dsnPins = pins.map(({ pad, name: pinName, shapes }): DsnPin => {
@@ -315,7 +331,7 @@ class Exporter {
       return circles.flatMap(({ center, diameter }): DsnArea[] => {
         const offset = { x: center.x, y: front ? -center.y : center.y };
         const where = { x: unitsText(at.x + cos * offset.x - sin * offset.y), y: unitsText(at.y + sin * offset.x + cos * offset.y) };
-        return this.layers.map((layer) => ({ id: '', shape: { kind: 'circle', layer, diameter: unitsText(diameter), center: where }, windows: [] }));
+        return this.layers.map((layer) => ({ id: '', shape: { kind: 'circle', layer: this.dsnLayer(layer), diameter: unitsText(diameter), center: where }, windows: [] }));
       });
     });
 
@@ -361,7 +377,7 @@ class Exporter {
       names: [...byName.keys()],
       padstacks: [...byName].map(([id, diameter]) => ({
         id,
-        shapes: this.layers.map((layer): DsnShape => ({ kind: 'circle', layer, diameter: unitsText(diameter) })),
+        shapes: this.layers.map((layer): DsnShape => ({ kind: 'circle', layer: this.dsnLayer(layer), diameter: unitsText(diameter) })),
         attach: 'off',
       })),
     };
@@ -377,7 +393,7 @@ class Exporter {
     const ringPoints = (ring: readonly { x: number; y: number }[]): DsnXY[] => ring.map(({ x, y }) => ({ x: unitsText(x), y: unitsText(y) }));
     // An outline and its holes as windows.
     const area = (layer: string, [outer = [], ...holes]: readonly (readonly { x: number; y: number }[])[]): DsnArea => {
-      const polygon = (ring: readonly { x: number; y: number }[]): DsnShape => ({ kind: 'polygon', layer, width: '0', points: ringPoints(ring) });
+      const polygon = (ring: readonly { x: number; y: number }[]): DsnShape => ({ kind: 'polygon', layer: this.dsnLayer(layer), width: '0', points: ringPoints(ring) });
       return { id: '', shape: polygon(outer), windows: holes.map(polygon) };
     };
     const placement = new Map<string, DsnDocument['placement'][number]['places'][number][]>();
@@ -397,7 +413,11 @@ class Exporter {
       resolution: { unit: 'um', value: '10' },
       unit: 'um',
       structure: {
-        layers: this.pcb.copperLayers.map(({ name, type }, index) => ({ name, type: type === 'power' || type === 'jumper' ? type : 'signal', index: String(index) })),
+        layers: this.pcb.copperLayers.map((layer, index) => ({
+          name: dsnLayerName(layer),
+          type: layer.type === 'power' || layer.type === 'jumper' ? layer.type : 'signal',
+          index: String(index),
+        })),
         boundary: outline.rings.map((ring): DsnShape => {
           const points = ringPoints(ring);
           return { kind: 'path', layer: 'pcb', width: '0', points: [...points, ...points.slice(0, 1)] };

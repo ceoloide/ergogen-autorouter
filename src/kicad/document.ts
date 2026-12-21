@@ -173,6 +173,8 @@ export interface KicadCopperLayer {
   readonly name: string;
   /** As written, such as `signal`, `power`, `mixed` or `jumper`. */
   readonly type: string;
+  /** The name that the user gave the layer, `Front` of `(0 "F.Cu" signal "Front")`; absent if none. */
+  readonly userName?: string;
 }
 
 /**

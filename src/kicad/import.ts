@@ -8,7 +8,7 @@ import { viaDrill } from '../model/via-name.js';
 import { parseSes } from '../ses/parse.js';
 import type { KicadPcb } from './document.js';
 import { KicadPcbError } from './errors.js';
-import { exportKicadPcb } from './export.js';
+import { dsnLayerName, exportKicadPcb } from './export.js';
 import { UNITS_PER_MM } from './outline.js';
 import { parseKicadPcb } from './parse.js';
 
@@ -57,7 +57,12 @@ function lineEnding(text: string): string {
 function trackLists(pcb: KicadPcb, board: Board, routed: Wiring): string[] {
   const netOf = netReference(pcb, board);
   const xy = ({ x, y }: Point): string => `${mm(x)} ${mm(-y)}`;
-  const layerName = (layer: number): string => quoted(board.layers[layer]?.name ?? '');
+  // The board names its layers as the DSN does; the file by their names in it.
+  const fileNames = new Map(pcb.copperLayers.map((layer) => [dsnLayerName(layer), layer.name]));
+  const layerName = (layer: number): string => {
+    const name = board.layers[layer]?.name ?? '';
+    return quoted(fileNames.get(name) ?? name);
+  };
   const segments = routed.wires.flatMap(({ net, layer, width, points }) =>
     points.slice(1).map((end, index) => {
       const start = points[index] ?? end;
