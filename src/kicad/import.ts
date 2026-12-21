@@ -1,5 +1,4 @@
 import { type Diagnostic, DsnParseError } from '../dsn/diagnostics.js';
-import { writeDsn } from '../dsn/write.js';
 import type { Point } from '../geom/point.js';
 import type { Board, NetId, Wiring } from '../model/board.js';
 import { loadBoard } from '../model/load.js';
@@ -8,14 +7,13 @@ import { viaDrill } from '../model/via-name.js';
 import { parseSes } from '../ses/parse.js';
 import type { KicadPcb } from './document.js';
 import { KicadPcbError } from './errors.js';
-import { dsnLayerName, exportKicadPcb } from './export.js';
+import { type ConvertedBoard, type KicadConvertOptions, convertBoard, dsnLayerName } from './export.js';
 import { UNITS_PER_MM } from './outline.js';
-import { parseKicadPcb } from './parse.js';
 
 /**
  * Adds the router's wires and vias of an SES to the `.kicad_pcb` text it was routed from, and changes nothing else:
  * the result is `pcbText` with one block of `(segment …)` and `(via …)` lists inserted before the closing parenthesis
- * of `(kicad_pcb …)`. The SES is read against the board of `loadBoard(kicadPcbToDsn(pcbText), options)`; its items with
+ * of `(kicad_pcb …)`. The SES is read against the board of `loadBoard(kicadPcbToDsn(pcbText, kicadOptions), options)`; its items with
  * `(type protect)` must be that board's wiring, and are not written.
  *
  * Throws `KicadPcbError` for a board that cannot be exported, an SES that is not for this board (`ses-not-for-board`),
@@ -23,13 +21,15 @@ import { parseKicadPcb } from './parse.js';
  * (`kicad-via-drill-unknown`); `DsnParseError` for an SES that cannot be read; `UnsupportedBoardError`; or `RangeError`
  * for options that cannot apply.
  */
-export function applySesToKicadPcb(pcbText: string, sesText: string, options?: RuleOptions): string {
-  const parsed = parseKicadPcb(pcbText);
-  if (parsed.pcb === undefined) throw new KicadPcbError(parsed.diagnostics);
-  const { pcb } = parsed;
-  const exported = exportKicadPcb(pcb);
-  if (exported.document === undefined) throw new KicadPcbError([...parsed.diagnostics, ...exported.diagnostics]);
-  const { board } = loadBoard(writeDsn(exported.document), options);
+export function applySesToKicadPcb(pcbText: string, sesText: string, options?: RuleOptions, kicadOptions?: KicadConvertOptions): string {
+  const { board, diagnostics } = convertBoard(pcbText, kicadOptions);
+  if (!board) throw new KicadPcbError(diagnostics);
+  return applySesToBoard(board, sesText, options);
+}
+
+/** Reuse the exact DSN that was routed when the caller already converted the board. */
+export function applySesToBoard({ pcbText, pcb, dsn }: ConvertedBoard, sesText: string, options?: RuleOptions): string {
+  const { board } = loadBoard(dsn, options);
 
   const ses = parseSes(sesText, board);
   if (ses.content === undefined) throw new DsnParseError(ses.diagnostics);

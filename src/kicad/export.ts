@@ -13,6 +13,7 @@ import { KicadPcbError } from './errors.js';
 import { UNITS_PER_MM, boardOutline } from './outline.js';
 import { type PadCopper, type PadHole, exportPad } from './pads.js';
 import { parseKicadPcb } from './parse.js';
+import { type KicadPro, parseKicadPro, resolveNetClass } from './pro.js';
 import { trackNets } from './track-nets.js';
 import { type ZoneArea, zoneAreas } from './zones.js';
 
@@ -23,9 +24,38 @@ import { type ZoneArea, zoneAreas } from './zones.js';
 export const KICAD_DEFAULT_RULES: RuleOptions = { edgeClearance: 500, holeClearance: 250 };
 
 /** KiCad's net class `Default` of a board without a project (B6), in µm. */
-const CLASS = { name: 'kicad_default', width: '200', clearance: '200', smdSmdClearance: '50' } as const;
-/** KiCad's default via, in mm. */
-const DEFAULT_VIA = { size: '0.6', drill: '0.3' } as const;
+const CLASS = { width: 200, clearance: 200, viaDiameter: 600, viaDrill: 300 };
+type ResolvedClass = ReturnType<typeof resolveNetClass>;
+type ClassGroup = ResolvedClass & { nets: string[] };
+
+export interface KicadConvertOptions {
+  /** The text of the board's .kicad_pro file. */
+  readonly project?: string;
+}
+
+export interface ConvertedBoard {
+  readonly pcbText: string;
+  readonly pcb: KicadPcb;
+  readonly dsn: string;
+  readonly boardRules?: RuleOptions;
+}
+
+/** Keep the parsed board and project rules for callers that will route or apply the SES. */
+export function convertBoard(pcbText: string, options?: KicadConvertOptions): { board?: ConvertedBoard; diagnostics: Diagnostic[] } {
+  const { pcb, diagnostics } = parseKicadPcb(pcbText);
+  let project: KicadPro | undefined;
+  if (options?.project !== undefined) {
+    const parsed = parseKicadPro(options.project);
+    diagnostics.push(...parsed.diagnostics);
+    if (!parsed.project) return { diagnostics };
+    project = parsed.project;
+  }
+  if (!pcb) return { diagnostics };
+  const exported = exportKicadPcb(pcb, project);
+  diagnostics.push(...exported.diagnostics);
+  if (!exported.document) return { diagnostics };
+  return { board: { pcbText, pcb, dsn: writeDsn(exported.document), ...(project === undefined ? {} : { boardRules: project.boardRules }) }, diagnostics };
+}
 
 const UNWRITABLE = /["\r\n]/;
 
@@ -33,17 +63,14 @@ const UNWRITABLE = /["\r\n]/;
  * Converts a `.kicad_pcb` to Specctra DSN text. `dsn` is absent iff an error diagnostic is present. The diagnostics
  * are those of the KiCad reader and of `exportKicadPcb`.
  */
-export function convertKicadPcb(pcbText: string): { dsn?: string; diagnostics: Diagnostic[] } {
-  const parsed = parseKicadPcb(pcbText);
-  if (parsed.pcb === undefined) return { diagnostics: parsed.diagnostics };
-  const exported = exportKicadPcb(parsed.pcb);
-  const diagnostics = [...parsed.diagnostics, ...exported.diagnostics];
-  return exported.document === undefined ? { diagnostics } : { dsn: writeDsn(exported.document), diagnostics };
+export function convertKicadPcb(pcbText: string, options?: KicadConvertOptions): { dsn?: string; diagnostics: Diagnostic[] } {
+  const { board, diagnostics } = convertBoard(pcbText, options);
+  return board ? { dsn: board.dsn, diagnostics } : { diagnostics };
 }
 
 /** Converts a `.kicad_pcb` to Specctra DSN text. Throws `KicadPcbError` with the diagnostics if it cannot. */
-export function kicadPcbToDsn(pcbText: string): string {
-  const { dsn, diagnostics } = convertKicadPcb(pcbText);
+export function kicadPcbToDsn(pcbText: string, options?: KicadConvertOptions): string {
+  const { dsn, diagnostics } = convertKicadPcb(pcbText, options);
   if (dsn === undefined) throw new KicadPcbError(diagnostics);
   return dsn;
 }
@@ -55,9 +82,9 @@ export function kicadPcbToDsn(pcbText: string): string {
  * clearance away from a pad without a net, as `copperKeepouts` and `padKeepouts` say. Never throws; `document` is
  * absent iff an error diagnostic is present. Every construct that it cannot export is an error.
  */
-export function exportKicadPcb(pcb: KicadPcb): { document?: DsnDocument; diagnostics: Diagnostic[] } {
+export function exportKicadPcb(pcb: KicadPcb, project?: KicadPro): { document?: DsnDocument; diagnostics: Diagnostic[] } {
   try {
-    return new Exporter(pcb).run();
+    return new Exporter(pcb, project).run();
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     return { diagnostics: [{ severity: 'error', code: 'kicad-number-out-of-bounds', message: error.message, path: 'kicad_pcb' }] };
@@ -173,8 +200,10 @@ class Exporter {
   readonly images = new Map<string, DsnDocument['library']['images'][number]>();
   readonly imageIds = new Map<string, string>();
   readonly zones: readonly ZoneArea[];
+  readonly defaults: ResolvedClass;
 
-  constructor(readonly pcb: KicadPcb) {
+  constructor(readonly pcb: KicadPcb, readonly project?: KicadPro) {
+    this.defaults = resolveNetClass(project, undefined, CLASS);
     this.layers = pcb.copperLayers.map(({ name }) => name);
     this.dsnNames = new Map(pcb.copperLayers.map((layer) => [layer.name, dsnLayerName(layer)]));
     const { areas, diagnostics } = zoneAreas(pcb);
@@ -205,7 +234,7 @@ class Exporter {
     const outline = boardOutline(this.pcb);
     this.diagnostics.push(...outline.diagnostics);
     const footprints = this.pcb.footprints.map((footprint) => this.footprint(footprint));
-    const clearance = umToUnits(Number(CLASS.clearance));
+    const clearance = umToUnits(this.defaults.clearance);
     const keepouts = [copperKeepouts(this.pcb, clearance), ...this.pcb.footprints.map((footprint) => padKeepouts(footprint, this.layers, clearance))].flatMap(
       ({ keepouts: areas, diagnostics }) => {
         this.diagnostics.push(...diagnostics);
@@ -214,7 +243,6 @@ class Exporter {
     );
     if (this.hasErrors()) return { diagnostics: this.diagnostics };
 
-    const vias = this.viaPadstacks();
     const viaOf = (size: Dec, drill: Dec): string => viaPadstackName(this.layers.length, toUnits(size), toUnits(drill));
     const point = ({ x, y }: KicadXY): DsnXY => ({ x: um(x), y: um(y, true) });
     const wires = this.pcb.segments.map(({ start, end, width, layer }) => ({
@@ -230,7 +258,7 @@ class Exporter {
         wires: wires.map((wire, index) => withNet(wire, wireNets[index])),
         vias: viaItems.map((via, index) => withNet(via, viaNets[index])),
       };
-      return this.document(outline, footprints, vias, wiring, keepouts);
+      return this.document(outline, footprints, wiring, keepouts);
     };
 
     // The board as tagged gives the copper of every pad and track, from which the tracks take their nets.
@@ -238,6 +266,7 @@ class Exporter {
       this.pcb.segments.map(({ net }) => net),
       this.pcb.vias.map(({ net }) => net),
     );
+    if (this.hasErrors()) return { diagnostics: this.diagnostics };
     const built = buildBoard(tagged);
     if (built.board === undefined) return { diagnostics: [...this.diagnostics, ...built.diagnostics.filter(({ severity }) => severity === 'error')] };
     const { board } = built;
@@ -253,7 +282,8 @@ class Exporter {
         path: 'kicad_pcb/segment',
       });
     }
-    return { document: document(nets.wires, nets.vias), diagnostics: this.diagnostics };
+    const result = nets.changed === 0 ? tagged : document(nets.wires, nets.vias);
+    return this.hasErrors() ? { diagnostics: this.diagnostics } : { document: result, diagnostics: this.diagnostics };
   }
 
   /** Reports what the board has that the export cannot hold. */
@@ -368,25 +398,58 @@ class Exporter {
     return id;
   }
 
-  /** The via padstacks: KiCad's default first, then those of the vias of the board in order. */
-  viaPadstacks(): { names: string[]; padstacks: DsnDocument['library']['padstacks'] } {
-    const sizes = [DEFAULT_VIA, ...this.pcb.vias];
+  /** Group nets only after accounting for the net names on tracks and zones. */
+  netClasses(nets: readonly string[]): ClassGroup[] {
+    const groups = new Map<string, ClassGroup>();
+    if (!nets.length) groups.set(this.defaults.name, { ...this.defaults, nets: [] });
+    for (const net of nets) {
+      const resolved = this.project ? resolveNetClass(this.project, net, CLASS) : this.defaults;
+      const group = groups.get(resolved.name);
+      if (group) {
+        // A literal class name can coincide with a comma-joined composite or kicad_default.
+        if (group.width !== resolved.width || group.clearance !== resolved.clearance || this.classVia(group) !== this.classVia(resolved)) {
+          this.error('kicad-pro-class-conflict', 'net_settings/classes', `different rules resolve to the same DSN class "${resolved.name}"`);
+        }
+        group.nets.push(net);
+      } else {
+        this.writable(resolved.name, 'net class', 'net_settings/classes');
+        groups.set(resolved.name, { ...resolved, nets: [net] });
+      }
+    }
+    return [...groups.values()].sort(({ name: a }, { name: b }) => {
+      if (a === b) return 0;
+      if (a === this.defaults.name) return -1;
+      if (b === this.defaults.name) return 1;
+      return a < b ? -1 : 1;
+    });
+  }
+
+  classVia({ viaDiameter, viaDrill }: ResolvedClass): string {
+    return viaPadstackName(this.layers.length, umToUnits(viaDiameter), umToUnits(viaDrill));
+  }
+
+  /** Structure default first, then used classes and finally existing board vias. */
+  viaPadstacks(classes: readonly ResolvedClass[]): DsnDocument['library']['padstacks'] {
     const byName = new Map<string, number>();
-    for (const { size, drill } of sizes) byName.set(viaPadstackName(this.layers.length, toUnits(size), toUnits(drill)), toUnits(size));
-    return {
-      names: [...byName.keys()],
-      padstacks: [...byName].map(([id, diameter]) => ({
-        id,
-        shapes: this.layers.map((layer): DsnShape => ({ kind: 'circle', layer: this.dsnLayer(layer), diameter: unitsText(diameter) })),
-        attach: 'off',
-      })),
-    };
+    for (const entry of [this.defaults, ...classes]) {
+      const id = this.classVia(entry);
+      if (byName.has(id)) continue;
+      if (entry.viaDrill >= entry.viaDiameter) {
+        this.error('kicad-pro-via-invalid', 'net_settings/classes', `class "${entry.name}": the resolved via drill must be below its diameter`);
+      }
+      byName.set(id, umToUnits(entry.viaDiameter));
+    }
+    for (const { size, drill } of this.pcb.vias) byName.set(viaPadstackName(this.layers.length, toUnits(size), toUnits(drill)), toUnits(size));
+    return [...byName].map(([id, diameter]) => ({
+      id,
+      shapes: this.layers.map((layer): DsnShape => ({ kind: 'circle', layer: this.dsnLayer(layer), diameter: unitsText(diameter) })),
+      attach: 'off',
+    }));
   }
 
   document(
     outline: ReturnType<typeof boardOutline>,
     footprints: readonly ReturnType<Exporter['footprint']>[],
-    vias: ReturnType<Exporter['viaPadstacks']>,
     wiring: DsnDocument['wiring'],
     keepouts: readonly CopperKeepout[],
   ): DsnDocument {
@@ -405,7 +468,8 @@ class Exporter {
     }
     const copperNets = [...wiring.wires, ...wiring.vias, ...this.zones].flatMap(({ net }) => net ?? []);
     const nets = [...new Set([...pinsOfNet.keys(), ...copperNets])].sort();
-    const [defaultVia = ''] = vias.names;
+    const classes = this.netClasses(nets);
+    const { width, clearance } = this.defaults;
 
     return {
       id: 'board',
@@ -429,14 +493,17 @@ class Exporter {
           ...keepouts.map(({ layer, rings }) => area(layer, rings)),
         ],
         viaKeepouts: this.zones.flatMap(({ kind, layer, rings }) => (kind === 'via_keepout' ? [area(layer, rings)] : [])),
-        vias: [defaultVia],
-        rule: { width: CLASS.width, clearances: [{ value: CLASS.clearance }, { value: CLASS.smdSmdClearance, type: 'smd_smd' }] },
+        vias: [this.classVia(this.defaults)],
+        rule: { width: String(width), clearances: [{ value: String(clearance) }, { value: String(clearance / 4), type: 'smd_smd' }] },
       },
       placement: [...placement].map(([image, places]) => ({ image, places })),
-      library: { images: [...this.images.values()], padstacks: [...this.padstacks.values(), ...vias.padstacks] },
+      library: { images: [...this.images.values()], padstacks: [...this.padstacks.values(), ...this.viaPadstacks(classes)] },
       network: {
         nets: nets.map((name) => ({ name, pins: pinsOfNet.get(name) ?? [] })),
-        classes: [{ name: CLASS.name, nets, useVia: [defaultVia], rule: { width: CLASS.width, clearances: [{ value: CLASS.clearance }] } }],
+        classes: classes.map((group) => ({
+          name: group.name, nets: group.nets, useVia: [this.classVia(group)],
+          rule: { width: String(group.width), clearances: [{ value: String(group.clearance) }] },
+        })),
       },
       wiring,
       unknownKeywords: [],

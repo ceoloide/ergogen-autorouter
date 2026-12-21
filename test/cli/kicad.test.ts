@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type AutorouteOptions, type RuleOptions, autoroute } from '../../src/index.js';
-import { KICAD_DEFAULT_RULES, applySesToKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '../../src/kicad/index.js';
+import { KICAD_DEFAULT_RULES, applySesToKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, kicadProToRuleOptions, mergeRuleOptions } from '../../src/kicad/index.js';
 import { withoutTimings } from '../helpers/result.js';
 import { board } from '../kicad/import/helpers.js';
 import { CompiledPackage } from './compile.js';
@@ -163,14 +163,101 @@ describe('kicad dru', () => {
   });
 });
 
+describe('kicad project rules', { timeout: 30_000 }, () => {
+  const project = JSON.stringify({
+    board: { design_settings: { rules: { min_via_diameter: 0.9, min_via_annular_width: 0.1, min_copper_edge_clearance: 0.4 } } },
+    net_settings: {
+      classes: [
+        { name: 'Power', track_width: 0.32, via_diameter: 0.65, via_drill: 0.35 },
+        { name: 'Signal', clearance: 0.21 }, { name: 'Unused', track_width: 0.3 },
+      ],
+      netclass_assignments: { A: ['Power', 'Signal'] },
+    },
+  });
+  const source = 'project.kicad_pcb';
+  const pro = 'project.kicad_pro';
+
+  beforeAll(() => {
+    compiled.write(source, PCB);
+    compiled.write(pro, project);
+    compiled.write('bad.kicad_pro', '{');
+    compiled.write('bad.kicad_pcb', PCB);
+    compiled.write('large-edge.json', JSON.stringify({ edgeClearance: 20000, minimums: { viaDiameter: 800 } }));
+  });
+
+  it('prints standalone options and diagnostics as text or JSON', () => {
+    const expected = kicadProToRuleOptions(project);
+    const { status, stdout, stderr } = compiled.run(['kicad', 'pro', pro]);
+    expect(status).toBe(0);
+    expect(stdout).toBe(`options: ${JSON.stringify(expected.options)}\n`);
+    expect(stderr).toMatch(/^warning pro-not-enforced: .*min_via_annular_width/);
+    const json = compiled.run(['kicad', 'pro', pro, '--json']);
+    expect(json.status).toBe(0);
+    expect(json.stderr).toBe('');
+    expect(JSON.parse(json.stdout)).toEqual(expected);
+    const bad = compiled.run(['kicad', 'pro', 'bad.kicad_pro']);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toMatch(/^error pro-syntax:/);
+  });
+
+  it.each([
+    ['a sibling project', source, []],
+    ['an explicit project instead of a broken sibling', 'bad.kicad_pcb', ['--pro', pro]],
+  ] as const)('uses %s once on export, route and apply', async (_case, pcb, flags) => {
+    const dsn = kicadPcbToDsn(PCB, { project });
+    const rules = { ...KICAD_DEFAULT_RULES, edgeClearance: 400, minimums: { viaDiameter: 900 } };
+    const { ses } = await autoroute(dsn, rules);
+    compiled.write('project.ses', ses);
+    const applied = applySesToKicadPcb(PCB, ses, rules, { project });
+    expect(applied).toContain('(size 0.9) (drill 0.35)');
+    expect(applied).toContain('(width 0.32)');
+    for (const command of ['export', 'route', 'apply']) {
+      const out = `project-${command}.out`;
+      const args = command === 'apply' ? ['project.ses'] : [];
+      const { status, stderr } = compiled.run(['kicad', command, pcb, ...args, ...flags, '-o', out]);
+      expect(status).toBe(0);
+      expect(stderr.match(/warning pro-not-enforced:/g)).toHaveLength(1);
+      expect(stderr).not.toContain('rule-class-unknown');
+      expect(compiled.read(out)).toBe(command === 'export' ? dsn : applied);
+    }
+  });
+
+  it('layers the project, --dru, --rules and individual flags in that order', () => {
+    const route = (...flags: string[]) => compiled.run(['kicad', 'route', source, '-o', 'layered-project.kicad_pcb', '--dru', 'rules.kicad_dru', ...flags]);
+    expect(route().status).toBe(0);
+    expect(compiled.read('layered-project.kicad_pcb')).toContain('(size 0.7) (drill 0.35)');
+    expect(route('--rules', 'large-edge.json').status).toBe(1);
+    expect(compiled.read('layered-project.kicad_pcb')).toBe(PCB);
+    expect(route('--rules', 'large-edge.json', '--edge-clearance', '300').status).toBe(0);
+    expect(compiled.read('layered-project.kicad_pcb')).toContain('(size 0.8) (drill 0.35)');
+  });
+
+  it.each(['export', 'route', 'apply'])('rejects invalid or missing projects without writing output on %s', (command) => {
+    compiled.write('invalid-project.ses', '');
+    const args = command === 'apply' ? ['invalid-project.ses'] : [];
+    for (const [pcb, flags, message] of [
+      ['bad.kicad_pcb', [], 'error pro-syntax:'],
+      [source, ['--pro', 'bad.kicad_pro'], 'error pro-syntax:'],
+      [source, ['--pro', 'missing.kicad_pro'], 'ENOENT'],
+    ] as const) {
+      const out = `invalid-project-${command}.out`;
+      const { status, stderr } = compiled.run(['kicad', command, pcb, ...args, ...flags, '-o', out]);
+      expect(status).toBe(2);
+      expect(stderr).toContain(message);
+      expect(() => compiled.read(out)).toThrow('ENOENT');
+    }
+  });
+});
+
 describe('kicad usage', () => {
   it.each([
-    ['no command', [], 'UsageError: kicad needs one of these commands: export, apply, route, dru'],
+    ['no command', [], 'UsageError: kicad needs one of these commands: export, apply, route, dru, pro'],
     ['an unknown command', ['import'], 'UsageError: kicad needs one of these commands'],
     ['export without -o', ['export', 'board.kicad_pcb'], 'UsageError: kicad export takes one .kicad_pcb file'],
     ['apply without the SES', ['apply', 'board.kicad_pcb', '-o', 'x.kicad_pcb'], 'UsageError: kicad apply takes a .kicad_pcb file and an SES file'],
     ['route with two boards', ['route', 'board.kicad_pcb', 'codes.kicad_pcb', '-o', 'x.kicad_pcb'], 'UsageError: kicad route takes one .kicad_pcb file'],
     ['route with a flag of bench', ['route', 'board.kicad_pcb', '-o', 'x.kicad_pcb', '--repeat', '2'], 'UsageError'],
+    ['pro without a file', ['pro'], 'UsageError: kicad pro takes one .kicad_pro file'],
     ['dru without a file', ['dru'], 'UsageError: kicad dru takes one .kicad_dru file'],
   ])('exits with 2 for %s', (_case, args, message) => {
     const { status, stdout, stderr } = compiled.run(['kicad', ...args]);
@@ -178,9 +265,11 @@ describe('kicad usage', () => {
     expect(stderr).toContain(message);
   });
 
-  it('lists the four kicad commands and the two bench commands of KiCad', () => {
+  it('lists the five kicad commands and the two bench commands of KiCad', () => {
     const { stderr } = compiled.run(['kicad']);
-    for (const command of ['kicad export <board.kicad_pcb>', 'kicad apply <board.kicad_pcb>', 'kicad route <board.kicad_pcb>', 'kicad dru <rules.kicad_dru>', 'bench kicad-export', 'bench kicad-roundtrip']) {
+    expect(stderr.match(/--pro <file.kicad_pro>/g)).toHaveLength(3);
+    expect(stderr).toContain('.kicad_pro, --dru, --rules, the other rule flags');
+    for (const command of ['kicad export <board.kicad_pcb>', 'kicad apply <board.kicad_pcb>', 'kicad route <board.kicad_pcb>', 'kicad dru <rules.kicad_dru>', 'kicad pro <project.kicad_pro>', 'bench kicad-export', 'bench kicad-roundtrip']) {
       expect(stderr).toContain(`ergogen-autorouter ${command}`);
     }
   });

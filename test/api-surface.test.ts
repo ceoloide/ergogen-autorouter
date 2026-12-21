@@ -62,7 +62,9 @@ describe('runtime exports', () => {
       'convertKicadPcb',
       'kicadDruToRuleOptions',
       'kicadPcbToDsn',
+      'kicadProToRuleOptions',
       'mergeRuleOptions',
+      'parseKicadPro',
     ]);
   });
 
@@ -261,10 +263,13 @@ interface SpecDruOutcome {
 }
 
 describe('types of "./kicad"', () => {
-  it('the functions have the signatures of M7', () => {
-    expectTypeOf(kicad.kicadPcbToDsn).toEqualTypeOf<(pcbText: string) => string>();
-    expectTypeOf(kicad.convertKicadPcb).toEqualTypeOf<(pcbText: string) => { dsn?: string; diagnostics: Diagnostic[] }>();
-    expectTypeOf(kicad.applySesToKicadPcb).toEqualTypeOf<(pcbText: string, sesText: string, options?: RuleOptions) => string>();
+  it('the functions accept optional project text and expose the project diagnostics', () => {
+    expectTypeOf<kicad.KicadConvertOptions>().toEqualTypeOf<{ readonly project?: string }>();
+    expectTypeOf(kicad.parseKicadPro).toEqualTypeOf<(text: string) => { project?: kicad.KicadPro; diagnostics: Diagnostic[] }>();
+    expectTypeOf(kicad.kicadProToRuleOptions).toEqualTypeOf<(text: string) => { options?: RuleOptions; diagnostics: Diagnostic[] }>();
+    expectTypeOf(kicad.kicadPcbToDsn).toEqualTypeOf<(pcbText: string, options?: kicad.KicadConvertOptions) => string>();
+    expectTypeOf(kicad.convertKicadPcb).toEqualTypeOf<(pcbText: string, options?: kicad.KicadConvertOptions) => { dsn?: string; diagnostics: Diagnostic[] }>();
+    expectTypeOf(kicad.applySesToKicadPcb).toEqualTypeOf<(pcbText: string, sesText: string, options?: RuleOptions, kicadOptions?: kicad.KicadConvertOptions) => string>();
     expectTypeOf(kicad.kicadDruToRuleOptions).toEqualTypeOf<
       (druText: string) => { options?: RuleOptions; outcomes: DruOutcome[]; diagnostics: Diagnostic[] }
     >();

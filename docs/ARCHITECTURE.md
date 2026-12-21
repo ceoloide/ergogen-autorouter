@@ -503,9 +503,12 @@ One job runs at a time; a second `route` while busy returns a `BusyError`. S12 a
 KiCad entry (M7), `@ceoloide/ergogen-autorouter/kicad`; the runtime names of `"."` are unchanged:
 
 ```ts
-kicadPcbToDsn(pcbText: string): string                                             // throws KicadPcbError
-convertKicadPcb(pcbText: string): { dsn?: string; diagnostics: Diagnostic[] }      // dsn absent iff an error
-applySesToKicadPcb(pcbText: string, sesText: string, options?: RuleOptions): string
+interface KicadConvertOptions { readonly project?: string }
+parseKicadPro(proText: string): { project?: KicadPro; diagnostics: Diagnostic[] }
+kicadProToRuleOptions(proText: string): { options?: RuleOptions; diagnostics: Diagnostic[] }
+kicadPcbToDsn(pcbText: string, options?: KicadConvertOptions): string // throws KicadPcbError
+convertKicadPcb(pcbText: string, options?: KicadConvertOptions): { dsn?: string; diagnostics: Diagnostic[] }      // dsn absent iff an error
+applySesToKicadPcb(pcbText: string, sesText: string, options?: RuleOptions, kicadOptions?: KicadConvertOptions): string
 kicadDruToRuleOptions(druText: string): { options?: RuleOptions; outcomes: DruOutcome[]; diagnostics: Diagnostic[] }
 mergeRuleOptions(...layers: readonly (RuleOptions | undefined)[]): RuleOptions     // later layer wins, leaf by leaf
 const KICAD_DEFAULT_RULES: RuleOptions      // { edgeClearance: 500, holeClearance: 250 }: KiCad 10 without a project
@@ -516,11 +519,12 @@ interface DruOutcome { rule: string; constraint: string; outcome: 'applied' | 'p
 ```
 pcbText ─parseKicadPcb→ KicadPcb ─exportKicadPcb→ DsnDocument ─writeDsn→ dsnText ─autoroute(rules)→ sesText
 pcbText + sesText + rules ─applySesToKicadPcb→ pcbText[0..k) + new tracks + pcbText[k..)
-rules = mergeRuleOptions(KICAD_DEFAULT_RULES, kicadDruToRuleOptions(druText).options, caller's rules)
+rules = mergeRuleOptions(KICAD_DEFAULT_RULES, project?.boardRules, kicadDruToRuleOptions(druText).options, caller's rules)
 ```
 
 - **Versions.** `(version …)` from `20240108` (KiCad 8) to `20260206` (KiCad 10) is read; older is `kicad-version-unsupported`, below `20260206` adds one `kicad-legacy-version` warning, newer one `kicad-version-untested` warning. Both net dialects are read, by code through a net table and by name. KiCad 10.0.9 is the only verified consumer.
-- **Export.** One class `kicad_default` with KiCad's project-less defaults (200 / 200 µm, `smd_smd` 50 µm, via 0.6 / 0.3 mm). Edge.Cuts loops nest into boundary rings and `signal` keepout cutouts; no Edge.Cuts gives no boundary and a `kicad-outline-missing` warning. Unplated holes keep their drill size, since `KICAD_DEFAULT_RULES.holeClearance` supplies KiCad's enlargement. An unplated pad with copper beyond its hole is a net-less pin, and its drill an unplated hole of the drill's size through every layer, as KiCad 10 drills it. A connected group of tracks and vias that touches pads of exactly one net takes that net, as KiCad 10 does on load, with one `kicad-track-net-from-pad` warning (decision D12 of the M7 plan). Net zones are planes, rule areas keepouts or via keepouts, up to 4 copper layers. Every other construct is an error diagnostic, never dropped.
+- **Projects.** The CLI reads `--pro` or a sibling `.kicad_pro`. The library accepts project text on export and import. Exact assignments and wildcard patterns select classes in priority order. Composite names join the classes with commas. Each field falls back to `Default`, then the built-in value. Board clearances and minimums travel separately as `project.boardRules`. Project lengths are rounded to 100 nm and zero means unset. Minimum via annular width produces a `pro-not-enforced` warning.
+- **Export.** Without a project, the DSN has one class `kicad_default` with KiCad's defaults (200 / 200 µm, `smd_smd` 50 µm, via 0.6 / 0.3 mm). Edge.Cuts loops nest into boundary rings and `signal` keepout cutouts; no Edge.Cuts gives no boundary and a `kicad-outline-missing` warning. Unplated holes keep their drill size, since `KICAD_DEFAULT_RULES.holeClearance` supplies KiCad's enlargement. An unplated pad with copper beyond its hole is a net-less pin, and its drill an unplated hole of the drill's size through every layer, as KiCad 10 drills it. A connected group of tracks and vias that touches pads of exactly one net takes that net, as KiCad 10 does on load, with one `kicad-track-net-from-pad` warning (decision D12 of the M7 plan). Net zones are planes, rule areas keepouts or via keepouts, up to 4 copper layers. Every other construct is an error diagnostic, never dropped.
 - **Import.** Append-only: the output is the input with one block of `(segment …)` and `(via …)` inserted before the root's closing parenthesis, in the file's net dialect, without `uuid`. The SES's protected items must equal the board's wiring as multisets of two-point segments and vias, else `ses-not-for-board`. Zones are not refilled.
 - **Design rules.** `.kicad_dru` rules lower globally through one table, largest `min` per target: `clearance` → `minimums.clearance`, `track_width` → `minimums.width`, `via_diameter` → `minimums.viaDiameter`, `hole_size` of vias → `minimums.viaDrill`, `edge_clearance` → `edgeClearance`, `hole_clearance` of unplated holes → `holeClearance`. Every constraint gets an outcome; `partial` and `not-enforced` each add a `dru-not-enforced` warning.
 - **Not enforced.** Clearance to the hole of a plated pad: the model holds no pad drill (§3.5). KiCad DRC checks it. The drill of an unplated pad, with copper or not, is a hole, so `holeClearance` holds for it.

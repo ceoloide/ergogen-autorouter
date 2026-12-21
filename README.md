@@ -150,42 +150,47 @@ type Response =
   | { v: 1; type: 'error'; id: string; error: { name: string; message: string; diagnostics?: Diagnostic[] } };
 ```
 
-## KiCad 10 boards
+## KiCad boards and projects
 
 The `./kicad` entry turns a `.kicad_pcb` into a DSN for `autoroute`, writes the routed tracks back into the board file, and lowers a `.kicad_dru` to `RuleOptions`. Like the rest of the library, it runs in a browser as well as in Node.
 
 ```ts
 import { autoroute } from '@ceoloide/ergogen-autorouter';
-import { KICAD_DEFAULT_RULES, applySesToKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '@ceoloide/ergogen-autorouter/kicad';
+import { KICAD_DEFAULT_RULES, applySesToKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions, parseKicadPro } from '@ceoloide/ergogen-autorouter/kicad';
 
-const dru = kicadDruToRuleOptions(druText); // optional: the board's custom rules
-const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, dru.options, { holeClearance: 280 }); // your own rules last
-const dsn = kicadPcbToDsn(pcbText);
+const conversion = { project: proText }; // optional KiCad 8, 9 or 10 project text
+const { project } = parseKicadPro(proText);
+const dru = kicadDruToRuleOptions(druText);
+const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, project?.boardRules, dru.options, { holeClearance: 280 }); // your own rules last
+const dsn = kicadPcbToDsn(pcbText, conversion);
 const result = await autoroute(dsn, { ...rules, layerDirections: { 'F.Cu': 'horizontal', 'B.Cu': 'vertical' } });
-const routedPcbText = applySesToKicadPcb(pcbText, result.ses, rules);
+const routedPcbText = applySesToKicadPcb(pcbText, result.ses, rules, conversion);
 ```
 
 | Export | What it does |
 | --- | --- |
-| `kicadPcbToDsn(pcbText)` | Converts a `.kicad_pcb` to DSN text. Throws `KicadPcbError` if the board cannot be exported. |
-| `convertKicadPcb(pcbText)` | The same without throwing: `{ dsn?, diagnostics }`, where `dsn` is missing if and only if there is an error diagnostic. Warnings are only here. |
-| `applySesToKicadPcb(pcbText, sesText, options?)` | Adds the wires and vias that the router added in the SES to the `.kicad_pcb` text it was routed from, and returns the new text. Pass it the rules that `autoroute` had. |
+| `kicadPcbToDsn(pcbText, conversion?)` | Converts a `.kicad_pcb` to DSN text. Throws `KicadPcbError` if the board cannot be exported. |
+| `convertKicadPcb(pcbText, conversion?)` | The same without throwing: `{ dsn?, diagnostics }`, where `dsn` is missing if and only if there is an error diagnostic. Warnings are only here. |
+| `applySesToKicadPcb(pcbText, sesText, options?, conversion?)` | Adds the wires and vias that the router added in the SES to the `.kicad_pcb` text it was routed from, and returns the new text. Pass it the rules that `autoroute` had. |
+| `parseKicadPro(proText)` | Returns `{ project?, diagnostics }` with board rules, classes, exact assignments and wildcard patterns. |
+| `kicadProToRuleOptions(proText)` | Returns `{ options?, diagnostics }` for an existing DSN. Maps `Default` to `allNetClasses` and named classes to `netClasses`. |
 | `kicadDruToRuleOptions(druText)` | Lowers a `.kicad_dru` to `{ options?, outcomes, diagnostics }`. `options` is missing if and only if the file has a syntax error (`dru-syntax`). |
 | `mergeRuleOptions(...layers)` | Puts layers of `RuleOptions` one over the other. A later layer wins leaf by leaf: scalars and a `via` pair are replaced; `allNetClasses`, `minimums` and each class of `netClasses` merge field by field. `undefined` layers are skipped. |
 | `KICAD_DEFAULT_RULES` | `{ edgeClearance: 500, holeClearance: 250 }`, KiCad 10's own board rules for a board without a project. |
 | `KicadPcbError` | Thrown for a `.kicad_pcb` that cannot be read or exported, or an SES that is not for it. Carries `diagnostics`. |
 
-The type `DruOutcome` is exported too. `test/api-surface.test.ts` holds this surface fixed.
+The entry also exports the types `KicadConvertOptions`, `KicadPro`, `KicadProNetClass`, `KicadProPattern` and `DruOutcome`. `test/api-surface.test.ts` holds this surface fixed.
 
 ### Rule layers
 
 A DSN cannot carry KiCad's board-level clearances or its custom rules, so they travel as `RuleOptions`. Build one object with `mergeRuleOptions`, starting from `KICAD_DEFAULT_RULES`, and give that same object to `autoroute`, `verifySes` and `applySesToKicadPcb`:
 
 1. `KICAD_DEFAULT_RULES`: copper 500 µm from the board edge and 250 µm from unplated holes, as KiCad 10 checks a board without a project. It is KiCad's default, not a fab's limit.
-2. The `options` of `kicadDruToRuleOptions` for the board's `.kicad_dru`, if it has one.
-3. Your own rules, such as a fab's limits.
+2. The `boardRules` of the parsed `.kicad_pro` project. Export already puts the resolved net classes into the DSN.
+3. The `options` of `kicadDruToRuleOptions` for the board's `.kicad_dru`, if it has one.
+4. Your own rules, such as a fab's limits.
 
-The exported DSN has one net class, `kicad_default`, with KiCad's defaults for a board without a project: 200 µm wires, 200 µm clearance, 50 µm between SMD pads and a 0.6 / 0.3 mm via. The `.kicad_pro` is not read; `allNetClasses`, `netClasses` and `minimums` change these rules.
+Pass the same `{ project: proText }` to export and apply. Exact assignments and patterns (`*` and `?`) select classes. For each dimension, the first class in priority order that defines it wins. The remaining dimensions come from `Default`, then KiCad's built-in defaults. Without a project, `kicad_default` uses 200 µm wires, 200 µm clearance, 50 µm between SMD pads and a 0.6 / 0.3 mm via. A positive minimum via annular width produces a `pro-not-enforced` warning.
 
 The library ships no fab presets. As an example, limits in the style of a JLCPCB two-layer board, with 250 µm wires (check the fab's current capabilities before you rely on them):
 
@@ -196,7 +201,7 @@ const jlcpcb2Layer: RuleOptions = {
   allNetClasses: { width: 250, clearance: 200, via: { diameter: 600, drill: 300 } },
   minimums: { width: 127, clearance: 127, viaDiameter: 450, viaDrill: 300 },
 };
-const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, dru.options, jlcpcb2Layer);
+const rules = mergeRuleOptions(KICAD_DEFAULT_RULES, project?.boardRules, dru.options, jlcpcb2Layer);
 ```
 
 ### Versions
@@ -264,16 +269,19 @@ KiCad DRC with the same `.kicad_dru` checks what is not enforced.
 ergogen-autorouter route board.dsn -o board.ses [--seed <n>] [--max-passes <n>] [--effort-limit <n>] [--time-limit-ms <n>]
                          [--layer-direction <layer>=horizontal|vertical ...] [<rule flags>] [--json]
 ergogen-autorouter verify board.dsn [board.ses] [<rule flags>] [--json]
-ergogen-autorouter kicad export board.kicad_pcb -o board.dsn
-ergogen-autorouter kicad route board.kicad_pcb -o routed.kicad_pcb [--dru board.kicad_dru] [<flags of route>]
-ergogen-autorouter kicad apply board.kicad_pcb board.ses -o routed.kicad_pcb [--dru board.kicad_dru] [<rule flags>]
+ergogen-autorouter kicad export board.kicad_pcb -o board.dsn [--pro board.kicad_pro]
+ergogen-autorouter kicad route board.kicad_pcb -o routed.kicad_pcb [--pro board.kicad_pro] [--dru board.kicad_dru] [<flags of route>]
+ergogen-autorouter kicad apply board.kicad_pcb board.ses -o routed.kicad_pcb [--pro board.kicad_pro] [--dru board.kicad_dru] [<rule flags>]
+ergogen-autorouter kicad pro board.kicad_pro [--json]
 ergogen-autorouter kicad dru board.kicad_dru [--json]
 ```
 
 The rule flags are `--rules <file.json>`, a `RuleOptions` object as JSON with lengths in µm, and `--edge-clearance <µm>`, `--hole-clearance <µm>` and `--min-neck-width <µm>`, which win over the file. `--layer-direction` sets `layerDirections`, once per layer.
 
 - `route` writes the SES even if connections are missing. `verify` checks a DSN, or an SES together with its DSN.
-- `kicad export` writes the DSN of a `.kicad_pcb`. `kicad route` exports, routes and writes the board with the router's tracks, even if connections are missing; it prints and exits like `route`. `kicad apply` writes the tracks of an SES into the board it was routed from. Their rules are, each layer over the one before: `KICAD_DEFAULT_RULES`, the `--dru` file, the `--rules` file and the other rule flags.
+- `kicad export`, `kicad route` and `kicad apply` read the sibling `board.kicad_pro` when present. Use `--pro` to select another project.
+- `kicad export` writes the DSN. `kicad route` exports, routes and writes the board even if connections are missing. It prints and exits like `route`. `kicad apply` writes SES tracks into the original board. Route and apply layer KiCad defaults, project rules, `--dru`, `--rules` and individual rule flags in increasing precedence.
+- `kicad pro` prints the project's standalone rule options and diagnostics.
 - `kicad dru` prints the outcome of each constraint and the options that a `.kicad_dru` lowers to.
 - Diagnostics go to stderr. `--json` prints the result, the report or the lowering as JSON. The exit code is 0 for a complete and clean result, 1 for a partial or unclean one, and 2 for a usage or input error, such as a board that cannot be exported.
 
