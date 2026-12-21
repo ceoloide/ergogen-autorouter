@@ -27,8 +27,9 @@ const ERGOGEN_SETS: ReadonlyMap<string, readonly string[]> = new Map([
   ['secondary', ['ergogen-corpus']],
   ['harvest', ['corpus-harvest']],
   ['split', ['corpus-split']],
-  ['gated', ['required-goal', 'corpus-harvest', 'corpus-split']],
-  ['all', ['required-goal', 'ergogen-corpus', 'corpus-harvest', 'corpus-split']],
+  ['diy', ['corpus-diy']],
+  ['gated', ['required-goal', 'corpus-harvest', 'corpus-split', 'corpus-diy']],
+  ['all', ['required-goal', 'ergogen-corpus', 'corpus-harvest', 'corpus-split', 'corpus-diy']],
 ]);
 
 /** The limits of `--effort-limit`, `--max-passes` and `--max-lattice-nodes`, for the boards that the flags are given for. */

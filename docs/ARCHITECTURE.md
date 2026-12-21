@@ -104,7 +104,8 @@ pcb <id>
   placement  component <image>(place <ref> x y front|back <rot> (PN …))
   library
     image <id>(outline(path|polygon), pin <padstack> (rotate a)? <name> x y,
-               keepout ""(circle <layer> <d> [<x> <y>]))
+               keepout ""(circle <layer> <d> [<x> <y>] | polygon|rect signal|<layer> …, window(…)),
+               via_keepout ""(circle|polygon|rect <layer> …, window(…)))
     padstack <id>(shape(circle|rect|path|polygon), attach off)
   network
     net <name>(pins …)
@@ -143,7 +144,7 @@ The `PN` rule rests on three corpus facts: all 135,249 `(PN` lines in the 2,293 
 - image-space point: q = p + R(φ)·s
 - world point: t + R(θ)·M(q), where M is the identity on the front and (x, y) to (−x, y) on the back
 - back placement also maps layer index i to n − 1 − i
-- an image keepout circle uses the same map with s as its centre offset and φ = 0
+- an image keepout or via_keepout uses the same map with s as its circle centre or corner offset and φ = 0
 
 The back mirror applies to the whole image-space geometry at once, so pin rotation and shape offsets need no separate sign rule.
 
@@ -172,6 +173,11 @@ Rotation is not a corner case: 659 boards have back-side parts, 158 have non-90�
 | structure `keepout` on a named layer | Rule area (no tracks) | No wire copper inside on that layer, zero added clearance; blocks vias |
 | structure `via_keepout` | Rule area (no vias) | Blocks vias only |
 | image `keepout` circle | Unplated drill hole | Takes `holeClearance`; the two per-layer circles at one position are one hole |
+| image `keepout` area on `signal` | Cutout, placed with the component | As a structure cutout |
+| image `keepout` area on a named layer | Rule area (no tracks), placed with the component | As a structure keepout, on the image layer mirrored for a back placement |
+| image `via_keepout` circle or area | Rule area (no vias), placed with the component | As a structure `via_keepout`, on the image layer mirrored for a back placement |
+
+An image area is a polygon or rectangle with optional windows, placed by the transform above. A circle with a window, a path, or a polygon of nonzero width is `unsupported-image-keepout`. Footprint rule areas reach the DSN this way in some DIY boards of ergogen-bench, such as the switch keepouts of diy-idawgz32.
 
 Evidence for the first two rows: on 116 of 133 boards the count of named-layer keepouts equals the count of track-keepout zone layers in KiCad's file, and 43 of the 53 boards with `signal` keepouts have no such zone at all. Corney wired has 23 `signal` keepouts and no zones; they are its LED cutouts.
 

@@ -273,6 +273,8 @@ pnpm bench kicad-export --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --ergogen-set r
 pnpm bench kicad-roundtrip --ergogen-bench-dir "$ERGOGEN_BENCH_DIR" --ergogen-set required --variant both --dru --repeat 2
 ```
 
+`--ergogen-set` selects ergogen-bench boards by the `priority` of its catalog: `required`, `secondary`, `harvest`, `split`, `diy` (`corpus-diy`), `gated` (all but `secondary`) or `all`.
+
 `bench kicad-export` compares the board of our DSN of each ergogen-bench `.kicad_pcb` with the board of the `unrouted.dsn` that KiCad exported. `bench kicad-roundtrip` exports, routes and imports each board, then exports the routed board again and checks it, and writes it to `<out>/kicad-roundtrip/<board>.<variant>.routed.kicad_pcb` for KiCad's own DRC. `--variant` picks the board as committed (`committed`, the default), as saved by KiCad 10 (`kicad10`) or `both`. The rules of `bench kicad-roundtrip` are `KICAD_DEFAULT_RULES`, then the `rule_profile` of the board's `board.json`, then its `board.kicad_dru` with `--dru`, then `--edge-clearance` and `--hole-clearance`. `--repeat <n>` routes each board `n` times and requires the same bytes each time; `--report-only` prints the results without gating them.
 
 ## Clean room

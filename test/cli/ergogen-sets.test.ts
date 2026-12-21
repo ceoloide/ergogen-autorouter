@@ -14,6 +14,7 @@ describe('the sets of ergogen-bench', () => {
     ['harvested', 'corpus-harvest'],
     ['left', 'corpus-split'],
     ['right', 'corpus-split'],
+    ['diy', 'corpus-diy'],
     ['other', 'another'],
   ].map(([board_id, priority]) => ({ board_id, priority }));
   writeFileSync(join(root, 'boards', 'catalog.json'), JSON.stringify({ boards }));
@@ -28,8 +29,9 @@ describe('the sets of ergogen-bench', () => {
     ['secondary', ['example']],
     ['harvest', ['harvested']],
     ['split', ['left', 'right']],
-    ['gated', ['wired', 'harvested', 'left', 'right']],
-    ['all', ['wired', 'example', 'harvested', 'left', 'right']],
+    ['diy', ['diy']],
+    ['gated', ['wired', 'harvested', 'left', 'right', 'diy']],
+    ['all', ['wired', 'example', 'harvested', 'left', 'right', 'diy']],
   ])('selects the set %s by the priorities of the catalog, in catalog order', (set, ids) => {
     expect(select(set)).toEqual(ids);
   });
@@ -40,7 +42,7 @@ describe('the sets of ergogen-bench', () => {
   });
 
   it('names every set for one that does not exist', () => {
-    expect(() => select('some')).toThrow(new UsageError('there is no ergogen-bench set "some", only required, secondary, harvest, split, gated, all'));
+    expect(() => select('some')).toThrow(new UsageError('there is no ergogen-bench set "some", only required, secondary, harvest, split, diy, gated, all'));
     expect(() => select('split', ['wired'])).toThrow(new UsageError('there is no board "wired" in ergogen-bench'));
   });
 });

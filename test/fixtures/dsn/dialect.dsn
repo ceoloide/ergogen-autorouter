@@ -62,6 +62,8 @@
       (pin Oval[A]Pad_1000x1600_um T_- 0 -1.13687e-13)
       (keepout "" (circle Top-Side.Cu 2200))
       (keepout "" (circle Неверх 2200 100 -200))
+      (via_keepout "" (polygon Top-Side.Cu 0  -500 -500  500 -500  500 500  -500 500)
+        (window (rect Top-Side.Cu -100 -100 100 100)))
     )
     (padstack Rect[T]Pad_800x900_um
       (shape (rect Top-Side.Cu -400 -450 400 450))

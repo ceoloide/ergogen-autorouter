@@ -1,0 +1,32 @@
+(pcb image-keepouts.dsn
+  (parser (string_quote "))
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F (type signal))
+    (layer B (type signal))
+    (via V)
+    (rule (width 200) (clearance 200))
+  )
+  (placement
+    (component K
+      (place K1 10000 -10000 front 0)
+      (place K2 30000 -10000 front 90)
+      (place K3 50000 -10000 back 0)
+      (place K4 70000 -10000 back 90)
+    )
+  )
+  (library
+    (image K
+      (keepout "" (rect F 1000 0 3000 1000))
+      (keepout "" (polygon B 0  0 2000  4000 2000  4000 6000  0 6000  0 2000)
+        (window (rect B 1000 3000 3000 5000)))
+      (keepout "" (polygon signal 0  -3000 -3000  -1000 -3000  -1000 -1000  -3000 -1000))
+      (keepout "" (circle F 800 5000 -5000))
+      (via_keepout "" (polygon F 0  -3000 0  -1000 0  -1000 1000  -3000 1000))
+      (via_keepout "" (circle B 1000 0 -3000))
+    )
+    (padstack V (shape (circle F 600)) (shape (circle B 600)) (attach off))
+  )
+  (network)
+)

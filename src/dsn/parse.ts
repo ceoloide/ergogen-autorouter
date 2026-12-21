@@ -176,12 +176,14 @@ function parseLibrary(node: Node | undefined): DsnDocument['library'] {
   const lists = node?.children([], ['image', 'padstack']);
   const images = (lists?.all('image') ?? []).map((image) => {
     const id = image.text('id');
-    const parts = image.children([], ['outline', 'pin', 'keepout']);
+    const parts = image.children([], ['outline', 'pin', 'keepout', 'via_keepout']);
+    const viaKeepouts = parseKeepouts(parts.all('via_keepout'));
     return {
       id,
       outlines: parts.all('outline').flatMap(parseWrappedShape),
       pins: parts.all('pin').map(parsePin),
       keepouts: parseKeepouts(parts.all('keepout')),
+      ...(viaKeepouts.length === 0 ? {} : { viaKeepouts }),
     };
   });
   const padstacks = (lists?.all('padstack') ?? []).map((padstack) => {
