@@ -12,9 +12,10 @@ const USAGE = `usage:
                            [--hole-clearance <µm>] [--min-neck-width <µm>] [--json]
   ergogen-autorouter verify <board.dsn> [<board.ses>] [--rules <file.json>] [--edge-clearance <µm>] [--hole-clearance <µm>]
                             [--min-neck-width <µm>] [--json]
-  ergogen-autorouter kicad export <board.kicad_pcb> -o <out.dsn>
-  ergogen-autorouter kicad apply <board.kicad_pcb> <routed.ses> -o <routed.kicad_pcb> [--dru <file.kicad_dru>] [<rule flags>]
-  ergogen-autorouter kicad route <board.kicad_pcb> -o <routed.kicad_pcb> [--dru <file.kicad_dru>] [<flags of route>]
+  ergogen-autorouter kicad export <board.kicad_pcb> -o <out.dsn> [--pro <file.kicad_pro>]
+  ergogen-autorouter kicad apply <board.kicad_pcb> <routed.ses> -o <routed.kicad_pcb> [--pro <file.kicad_pro>] [--dru <file.kicad_dru>] [<rule flags>]
+  ergogen-autorouter kicad route <board.kicad_pcb> -o <routed.kicad_pcb> [--pro <file.kicad_pro>] [--dru <file.kicad_dru>] [<flags of route>]
+  ergogen-autorouter kicad pro <project.kicad_pro> [--json]
   ergogen-autorouter kicad dru <rules.kicad_dru> [--json]
   ergogen-autorouter bench manifest [--check] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench parse --pcbench-dir <dir> --ergogen-bench-dir <dir>
@@ -40,7 +41,8 @@ rule flags of route, verify and kicad apply:
   --rules <file.json>  RuleOptions as JSON, lengths in µm; the other rule flags override it
   --edge-clearance <µm>  --hole-clearance <µm>  --min-neck-width <µm>
 rule layers, each over the one before:
-  kicad route and kicad apply: KiCad's defaults (edge 500 µm, hole 250 µm), --dru, --rules, the other rule flags
+  kicad export, route and apply use the sibling <board>.kicad_pro if present unless --pro is given
+  kicad route and kicad apply: KiCad's defaults (edge 500 µm, hole 250 µm), .kicad_pro, --dru, --rules, the other rule flags
   bench kicad-roundtrip: KiCad's defaults, the rule_profile of board.json, board.kicad_dru with --dru, the flags
 exit codes: 0 complete, clean or gate met, 1 partial, not clean or gate missed, 2 usage or input error`;
 

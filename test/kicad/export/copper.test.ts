@@ -34,6 +34,15 @@ function expectKeptOut(areas: readonly Shape[], copper: readonly Shape[], by: nu
 }
 
 describe('exportKicadPcb: copper graphics and texts', () => {
+  it('uses the project Default clearance for graphics and the threshold for pad keepouts', () => {
+    const graphic = '(gr_line (start 5 5) (end 10 5) (stroke (width 0.2) (type solid)) (layer "F.Cu"))';
+    const pad = footprint('H1', '15 10', '(pad "" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu") (clearance 0.3))');
+    const project = JSON.stringify({ net_settings: { classes: [{ name: 'Default', clearance: 0.4 }] } });
+    const { board } = loadBoard(kicadPcbToDsn(kicadBoard(`${outline()} ${graphic} ${pad}`), { project }));
+    expectKeptOut(keptOut(board, 'F.Cu'), [capsule(mm(5, 5), mm(10, 5), 1000)], 4000);
+    expect(keptOut(board, 'B.Cu')).toEqual([]);
+  });
+
   it('keeps tracks the clearance away from a filled polygon, a line and an arc', () => {
     const { board, diagnostics } = exported(
       kicadBoard(
