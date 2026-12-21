@@ -5,6 +5,7 @@ import { loadBoard } from '../../src/model/load.js';
 import type { Occupancy } from '../../src/router/occupancy.js';
 import { parseSes } from '../../src/ses/parse.js';
 import { readFixture } from '../helpers/fixtures.js';
+import { withoutTimings } from '../helpers/result.js';
 
 /** Makes the router blind to the copper that it has laid, so that nets cross and the final check has work to do. */
 const blindfold = vi.hoisted(() => ({ on: false }));
@@ -77,7 +78,7 @@ describe('from DSN to SES', () => {
 
   it('needs no options, and takes undefined for the default', async () => {
     const options = { seed: undefined, maxPasses: undefined, effortLimit: undefined, timeLimitMs: undefined, maxLatticeNodes: undefined };
-    expect(await autoroute(tree, options as unknown as AutorouteOptions)).toEqual(await autoroute(tree, { seed: 1 }));
+    expect(withoutTimings(await autoroute(tree, options as unknown as AutorouteOptions))).toEqual(withoutTimings(await autoroute(tree, { seed: 1 })));
   });
 });
 
@@ -85,14 +86,14 @@ describe('the result', () => {
   it('is the same every time, with and without progress reports, and however often the router pauses', async () => {
     const pauses = vi.spyOn(globalThis, 'setTimeout');
     const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
-    const plain = await autoroute(tree);
+    const plain = withoutTimings(await autoroute(tree));
     expect(pauses).not.toHaveBeenCalled();
     const reports: RouteProgress[] = [];
-    expect(await autoroute(tree, { onProgress: (progress) => reports.push(progress) })).toEqual(plain);
+    expect(withoutTimings(await autoroute(tree, { onProgress: (progress) => reports.push(progress) }))).toEqual(plain);
     expect(reports.length).toBeGreaterThan(2);
     let now = 0;
     clock.mockImplementation(() => (now += 1000));
-    expect(await autoroute(tree)).toEqual(plain);
+    expect(withoutTimings(await autoroute(tree))).toEqual(plain);
     expect(pauses.mock.calls.length).toBeGreaterThan(10);
   });
 

@@ -3,6 +3,7 @@ import { autoroute } from '../../src/index.js';
 import { createHandler } from '../../src/worker/handler.js';
 import type { Request, Response } from '../../src/worker/protocol.js';
 import { readFixture } from '../helpers/fixtures.js';
+import { withoutTimings } from '../helpers/result.js';
 
 const tree = readFixture('router/route/tree.dsn');
 
@@ -32,7 +33,8 @@ describe('createHandler', () => {
     await route('a', tree);
     expect(responses.length).toBeGreaterThan(3);
     expect(responses.slice(0, -1).every(({ type }) => type === 'progress')).toBe(true);
-    expect(responses.at(-1)).toEqual({ v: 1, type: 'result', id: 'a', result: await autoroute(tree) });
+    const last = responses.at(-1);
+    expect(last?.type === 'result' ? { ...last, result: withoutTimings(last.result) } : last).toEqual({ v: 1, type: 'result', id: 'a', result: withoutTimings(await autoroute(tree)) });
     expect(responses.every(({ v, id }) => v === 1 && id === 'a')).toBe(true);
   });
 

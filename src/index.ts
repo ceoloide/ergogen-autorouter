@@ -1,5 +1,5 @@
 export { verifyDsn, verifySes } from './api.js';
-export { type AutorouteOptions, type AutorouteResult, autoroute } from './autoroute.js';
+export { type AutorouteOptions, type AutorouteResult, type BoardMetrics, type RoutePhaseTimings, autoroute } from './autoroute.js';
 export { type Diagnostic, DsnParseError } from './dsn/diagnostics.js';
 export type { DsnDocument } from './dsn/document.js';
 export { parseDsn } from './dsn/parse.js';
