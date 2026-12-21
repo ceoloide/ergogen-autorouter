@@ -1,7 +1,8 @@
-import { intersects } from '../geom/distance.js';
+import { gap, intersects } from '../geom/distance.js';
 import type { Point } from '../geom/point.js';
-import { circle } from '../geom/shapes.js';
-import { type Board, type LayerId, type NetId, type Via, type Wire, type Wiring, canLandIn } from '../model/board.js';
+import { type BBox, bbox, circle } from '../geom/shapes.js';
+import { atLeast } from '../geom/units.js';
+import { type Board, type LayerId, type NetId, type PadCopper, type Via, type Wire, type Wiring, canLandIn } from '../model/board.js';
 import type { Rules } from '../model/rules.js';
 import type { CopperIndex, CopperItem } from './clearance.js';
 import type { ItemRef, Violation } from './report.js';
@@ -11,9 +12,10 @@ import type { ItemRef, Violation } from './report.js';
  * `items` is what `copper` indexes. An item without a net has no copper to end in, and no width or padstack.
  */
 export function structureViolations(board: Board, routed: Wiring, items: readonly CopperItem[], copper: CopperIndex, rules: Rules): Violation[] {
+  const crowded = crowdedLandings(board, rules);
   /**
    * Whether p is inside copper of the net on the layer: a pad, or anything but the item `self` if it is given. In a pad,
-   * it must be where a wire may end.
+   * it must be where a wire may end: in its landing too, unless that is crowded.
    */
   const inCopper = (p: Point, net: NetId, layer: LayerId, self?: ItemRef): boolean =>
     copper(layer, { minX: p.x, minY: p.y, maxX: p.x, maxY: p.y }, 0).some(({ item, shape }) => {
@@ -21,7 +23,7 @@ export function structureViolations(board: Board, routed: Wiring, items: readonl
       if (ref === undefined || ref.net !== net) return false;
       const eligible = self === undefined ? ref.kind === 'pad' : !(ref.kind === self.kind && ref.index === self.index && ref.origin === self.origin);
       const piece = ref.kind === 'pad' ? board.pads[ref.index]?.copper.find((own) => own.shape === shape) : undefined;
-      return eligible && canLandIn(piece ?? { shape }, p);
+      return eligible && canLandIn(piece === undefined || crowded.has(piece) ? { shape } : piece, p);
     });
   /** Whether the end of a wire or the centre of a via is in copper of the net. A plane only has to be within `planeReach` of it. */
   const anchored = (p: Point, self: ItemRef, layers: readonly LayerId[], planeReach: number): boolean => {
@@ -73,6 +75,41 @@ export function structureViolations(board: Board, routed: Wiring, items: readonl
 }
 
 const onGrid = ({ x, y }: Point): boolean => Number.isInteger(x) && Number.isInteger(y);
+
+/**
+ * The pieces of pad copper whose landing is crowded: a pad of another net that the piece already conflicts with comes
+ * closer to it than the clearance of a wire to that pad and half the narrowest wire of the net. The shapes are then
+ * larger than the copper, and a wire may end anywhere in the shape of the piece, as the router allows.
+ */
+function crowdedLandings(board: Board, rules: Rules): ReadonlySet<PadCopper> {
+  const crowded = new Set<PadCopper>();
+  for (const { net, smd, copper } of board.pads) {
+    if (net === null) continue;
+    const narrowest = Math.min(rules.minNeckWidth(net), rules.wireWidth(net));
+    for (const own of copper) {
+      const { layer, shape, landing } = own;
+      if (landing === undefined) continue;
+      const box = bbox(shape);
+      const isCrowded = board.pads.some(
+        (other) =>
+          other.net !== net &&
+          other.copper.some((piece) => {
+            if (piece.layer !== layer) return false;
+            const conflicts = rules.required({ kind: 'pad', net, smd }, { kind: 'pad', net: other.net, smd: other.smd });
+            const wireEnd = rules.required({ kind: 'wire', net }, { kind: 'pad', net: other.net, smd: other.smd }) + narrowest / 2;
+            return (
+              isNear(box, bbox(piece.shape), conflicts) && !atLeast(gap(shape, piece.shape), conflicts) && !atLeast(gap(landing, piece.shape), wireEnd)
+            );
+          }),
+      );
+      if (isCrowded) crowded.add(own);
+    }
+  }
+  return crowded;
+}
+
+const isNear = (a: BBox, b: BBox, distance: number): boolean =>
+  a.minX - distance <= b.maxX && b.minX - distance <= a.maxX && a.minY - distance <= b.maxY && b.minY - distance <= a.maxY;
 
 /**
  * One violation if `echoed`, the protected items of an SES, are not the wiring of the board in some order.

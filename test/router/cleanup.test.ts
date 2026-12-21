@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { verifySes } from '../../src/api.js';
+import { autoroute } from '../../src/autoroute.js';
+import { contains } from '../../src/geom/distance.js';
 import { type Point, sqDist } from '../../src/geom/point.js';
 import { type Board, EMPTY_WIRING, type Via, type Wire, type Wiring } from '../../src/model/board.js';
+import { loadBoard } from '../../src/model/load.js';
 import { cleanupWiring } from '../../src/router/cleanup.js';
+import { parseSes } from '../../src/ses/parse.js';
 import { writeSes } from '../../src/ses/write.js';
 import { verifyBoard } from '../../src/verify/verify.js';
+import { readFixture } from '../helpers/fixtures.js';
 import { buildClean, dsn } from '../model/build/dsn.js';
 
 type XY = readonly [x: number, y: number];
@@ -119,9 +124,12 @@ describe('merging', () => {
     expectCleaned([wire([P, [50000, 0]]), foreign, wire([[50000, 0], Q])], [wire([P, Q]), foreign]);
   });
 
-  it('joins through a branch within one wire, which the branch still touches', () => {
+  it('keeps a vertex where a branch meets a straight wire outside fixed copper, and joins through one in a pad', () => {
     const branch = wire([[50000, 0], T]);
-    expectCleaned([wire([P, [50000, 0], Q]), branch], [wire([P, Q]), branch]);
+    expectUnchanged([wire([P, [50000, 0], Q]), branch]);
+    expectCleaned([wire([P, [20000, 0], [50000, 0], Q]), branch], [wire([P, [50000, 0], Q]), branch]);
+    const fromPad = wire([Q, T]);
+    expectCleaned([wire([P, Q, R]), fromPad], [wire([P, R]), fromPad]);
   });
 
   it('never joins a way that turns back', () => {
@@ -364,5 +372,22 @@ describe('DSN to SES', () => {
       wiring([wire([P, R]), wire([Q, T]), wire([T, H], { layer: BACK }), wire([[0, -100000], [200000, -100000]], { net: B })]),
     );
     expect(verifySes(DSN, writeSes(board, cleaned))).toMatchObject({ unrouted: 0, routerIntroduced: [], preExisting: [] });
+  });
+
+  it('routes three pads with the wire to the third ending at a vertex of the wire that it meets, cleanly', async () => {
+    // The wire between the two pads above is straight, and the wire up from the third meets it in the middle.
+    const tee = readFixture('router/wiring/tee.dsn');
+    const result = await autoroute(tee);
+    expect([result.status, verifySes(tee, result.ses).routerIntroduced]).toEqual(['complete', []]);
+    const { board: loaded } = loadBoard(tee);
+    const wires = parseSes(result.ses, loaded).content?.routed.wires ?? [];
+    const inPad = (layer: number, p: Point): boolean => loaded.pads.some(({ copper }) => copper.some((piece) => piece.layer === layer && contains(piece.shape, p)));
+    const ends = wires.flatMap(({ layer, points }, index) =>
+      [points[0], points.at(-1)].filter((end): end is Point => end !== undefined && !inPad(layer, end)).map((end) => ({ index, layer, end })),
+    );
+    expect(ends.length).toBeGreaterThan(0);
+    for (const { index, layer, end } of ends) {
+      expect(wires.some((other, at) => at !== index && other.layer === layer && other.points.some((p) => sqDist(p, end) === 0))).toBe(true);
+    }
   });
 });

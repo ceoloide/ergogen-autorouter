@@ -7,6 +7,7 @@ import { cleanupWiring } from './cleanup.js';
 import { type Clock, startClock } from './clock.js';
 import { type Axis, type RouterContext, type SearchScratch, createSearchScratch } from './context.js';
 import { type CoupledResult, type CoupledRouter, type CoupledTask, coupledTask, createCoupledRouter } from './diff-pair.js';
+import { withoutCrowdedLandings } from './landing.js';
 import { type Lattice, buildLattice, pitchFor } from './lattice.js';
 import { type MeanderResult, tuneLengths } from './meander.js';
 import { conflictsOf, crowdedPadsOf, negotiatedCost, pressureOf, recordConflict } from './negotiate.js';
@@ -130,15 +131,17 @@ export interface SessionOptions {
 
 /**
  * Prepares to route the parts of each net that `connectivity` lists, over the whole board or in a region. The maps of
- * the board are built when they are first needed. Throws `RangeError` if `maxLatticeNodes` is too small for the board.
+ * the board are built when they are first needed. A wire may end anywhere in a piece of pad copper whose landing is
+ * crowded (`withoutCrowdedLandings`). Throws `RangeError` if `maxLatticeNodes` is too small for the board.
  */
 export function createRouteSession(
-  board: Board,
+  input: Board,
   rules: Rules,
   connectivity: readonly NetConnectivity[],
   { seed, maxPasses, effortLimit, timeLimitMs, maxLatticeNodes }: RouteLimits,
   { directions = new Map(), connectivityOf, region }: SessionOptions = {},
 ): RouteSession {
+  const board = withoutCrowdedLandings(input, rules);
   const profiles = buildProfiles(board, rules);
   const area = region?.area;
   let lattice = region?.lattice ?? buildLattice(board, profiles, { k: 4, maxLatticeNodes });

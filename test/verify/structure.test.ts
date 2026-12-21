@@ -202,5 +202,21 @@ describe('router structure', () => {
       expect(ends(oblong, [57000, -60000])).toEqual(['dangling at 57000,-60000']);
       expect(ends(oblong, [57500, -54500])).toEqual(['dangling at 57500,-54500']);
     });
+
+    it('is not the end of a wire anywhere in the hull of a KiCad custom pad whose anchor is crowded', () => {
+      // The anchor is a circle of 50 µm around (10000, -6000) µm, 75 µm from the pad of B, which the hull overlaps: the end of
+      // a wire needs 200 µm of clearance from that pad and half a neck of 100 µm. The hull reaches 1000 µm to the left.
+      const crowded = readFixture('router/access/crowded-landing.dsn');
+      const ends = (dsn: string, end: XY): string[] =>
+        verifyBoard(loadBoard(dsn).board, { wires: [wire([[30000, -60000], end], { net: 0, width: 2500 })], vias: [] }).routerIntroduced.map(
+          ({ kind, at }) => `${kind} at ${at.x},${at.y}`,
+        );
+      expect(ends(crowded, [92000, -60000])).toEqual([]);
+      expect(ends(crowded, [89999, -60000])).toEqual(['dangling at 89999,-60000']);
+      // With the pad of B far away, the anchor is not crowded, and the end must lie in it.
+      const apart = crowded.replace('(pin Notched b1 700 0)', '(pin Notched b1 2700 0)');
+      expect(ends(apart, [92000, -60000])).toEqual(['dangling at 92000,-60000']);
+      expect(ends(apart, [100000, -60000])).toEqual([]);
+    });
   });
 });

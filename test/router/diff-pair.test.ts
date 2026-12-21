@@ -486,6 +486,15 @@ describe('a conflict of a coupled pair', () => {
       expect(columns.map((column) => history.wire(profiles.wireOf(ap), slot, column))).toEqual(columns.map((column) => history.wire(pair.wire, slot, column)));
     }
     expect(columns.some((column) => history.wire(pair.wire, 0, column) > 0)).toBe(true);
+    // The probe covers both wires of the pair, so the history reaches a whole track of the finest class from its centre
+    // line and its escapes, where that of a single wire reaches half of one.
+    const route = legs[0].coupled?.route;
+    const centre = [...(route?.steps ?? []), ...(route?.escapes.flatMap(({ steps }) => steps) ?? [])].map(({ column }) => column);
+    const nodesApart = (a: number, b: number): number =>
+      Math.max(Math.abs((a % lattice.nx) - (b % lattice.nx)), Math.abs(Math.floor(a / lattice.nx) - Math.floor(b / lattice.nx)));
+    const fromCentre = (column: number): number => Math.min(...centre.map((step) => nodesApart(column, step)));
+    const raised = columns.filter((column) => history.wire(pair.wire, 0, column) > 0);
+    expect(Math.max(...raised.map(fromCentre))).toBe(lattice.k);
     expect(columns.map((column) => history.via(blind, column))).toEqual(columns.map((column) => history.via(via.viaProfile, column)));
     expect(columns.some((column) => history.via(blind, column) > 0)).toBe(true);
     expect(columns.every((column) => history.via(through, column) === 0)).toBe(true);

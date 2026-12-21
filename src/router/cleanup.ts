@@ -66,7 +66,8 @@ const viasOn = (viasAt: NetGraph['viasAt'], { layer, at }: Vertex): ViaStack[] =
 
 /**
  * Removes the copper of `routed` that leads nowhere and merges segments that continue each other in a straight
- * line. Nothing else moves: the result is in the order of `routed`, and cleaning it again changes nothing.
+ * line, but not through a point outside fixed copper where another wire of the net meets them. Nothing else moves: the
+ * result is in the order of `routed`, and cleaning it again changes nothing.
  *
  * Copper of a net is joined where centre lines share a point of the unit grid, at a vertex or not. A wire end or
  * a via centre also counts as joined to the pad, input wiring or plane that it is in, and a via to every plane that
@@ -244,7 +245,10 @@ function mergeWires(graph: NetGraph, fullWidth: number): Chain[] {
         chains.add(chain);
       }
       const before = chain.path.at(-2);
-      const goesOn = before !== undefined && isStraight(before, from, to) && (last?.segment === segment || mayVanish(from, wire));
+      // Where another wire meets this one outside fixed copper, it meets a vertex: KiCad can call an end in the middle
+      // of a segment unconnected.
+      const isJunction = from.pieces.size > 2 && !anchored(from);
+      const goesOn = before !== undefined && !isJunction && isStraight(before, from, to) && (last?.segment === segment || mayVanish(from, wire));
       if (goesOn) chain.path.pop();
       chain.path.push(to);
       chain.pieces.add(piece);

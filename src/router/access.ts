@@ -104,10 +104,11 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
 
   /**
    * Returns the widest wire from a to b that is legal on the real copper, at most the width of the class. Any result
-   * below the minimum neck width means none. Both points must be within `reach` of `center`, or less than a unit farther.
+   * below `least`, by default the minimum neck width, means none. Both points must be within `reach` of `center`, or
+   * less than a unit farther.
    */
-  const necksAround = (net: NetId, layerSlot: number, center: Point, reach: number): ((a: Point, b: Point) => number) => {
-    const [classWidth, minWidth] = [rules.wireWidth(net), minWidthOf(net)];
+  const necksAround = (net: NetId, layerSlot: number, center: Point, reach: number, least = minWidthOf(net)): ((a: Point, b: Point) => number) => {
+    const classWidth = rules.wireWidth(net);
     // What a wire within reach could come too close to. A creepage distance counts as a clearance here, without slots.
     const foreign = (obstacles[layerSlot] ?? [])
       .filter(({ owner }) => owner !== net + 1)
@@ -118,7 +119,7 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
       let width = classWidth;
       for (const { shape, keepAway } of foreign) {
         width = Math.min(width, Math.floor(2 * (gap(line, shape) - keepAway + EPS)));
-        if (width < minWidth) break;
+        if (width < least) break;
       }
       return width;
     };
@@ -158,18 +159,37 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
       if (isLegal(column)) return [{ column, end: at, endsIn: 'node' }];
       return otherCopper.some((piece) => canLandIn(piece, at)) ? [{ column, end: at, endsIn: 'own-copper' }] : [];
     });
-    /**
-     * Adds the entry segments from the anchors that `anchorFor` gives for each end, and returns their widest width. If
-     * one of the width of the class ends in a node, the narrower ones are left out: KiCad holds every track to a minimum
-     * width that the DSN does not carry, and which can be the width of the class, so a neck is only for a pad that needs one.
-     */
-    const addEntries = (anchorKind: EntrySegment['anchorKind'], anchorFor: (end: Point) => Point | null): number => {
-      const found = ends.flatMap(({ column, end, endsIn }) => {
+    type Found = Pick<EntrySegment, 'column' | 'end' | 'endsIn' | 'anchor' | 'width'>;
+    /** The entry segments from the anchors that `anchorFor` gives for each end. */
+    const entriesTo = (anchorFor: (end: Point) => Point | null): Found[] =>
+      ends.flatMap(({ column, end, endsIn }) => {
         const anchor = anchorFor(end);
         if (anchor === null || sqDist(anchor, end) === 0) return [];
         const width = widest(anchor, end);
         return width < minWidth ? [] : [{ column, end, endsIn, anchor, width }];
       });
+    /**
+     * Segments of the class width from the centre to nodes beyond `reach`, up to the reach of long necks. A pad between
+     * others whose centre is not on the lattice can often lead a full-width wire out straight only that far. Samples at
+     * most four nodes per track along each axis, like long necks.
+     */
+    const fullWidthFarther = (): Found[] => {
+      const farReach = longReachOf(rules, profiles, center, net, copper);
+      const fullWidth = necksAround(net, layerSlot, center, farReach, classWidth);
+      if (fullWidth(center, center) < classWidth) return [];
+      const stride = Math.max(1, lattice.k / 4);
+      return nodesAround(lattice, center, farReach).flatMap(({ column, at: end }) => {
+        const isSampled = (column % lattice.nx) % stride === 0 && Math.floor(column / lattice.nx) % stride === 0;
+        if (!isSampled || sqDist(center, end) <= reach * reach || !isLegal(column) || fullWidth(center, end) < classWidth) return [];
+        return [{ column, end, endsIn: 'node', anchor: center, width: classWidth }];
+      });
+    };
+    /**
+     * Adds the entry segments that were found, and returns their widest width. If one of the width of the class ends
+     * in a node, the narrower ones are left out: KiCad holds every track to a minimum width that the DSN does not
+     * carry, and which can be the width of the class, so a neck is only for a pad that needs one.
+     */
+    const addEntries = (anchorKind: EntrySegment['anchorKind'], found: readonly Found[]): number => {
       const needsNoNeck = found.some(({ width, endsIn }) => width === classWidth && endsIn === 'node');
       for (const { column, end, endsIn, anchor, width } of found) {
         if (width < classWidth && needsNoNeck) continue;
@@ -182,9 +202,12 @@ export function buildAccess(board: Board, rules: Rules, profiles: Profiles, maps
     const firstEntry = entries.length;
     const necked = (kind: AccessKind): AccessKind =>
       entries.slice(firstEntry).some(({ end }) => planeContains(board, net, layer, end)) ? 'necked-to-plane' : kind;
-    const fromCenter = inPad(center) ? addEntries('center', () => center) : 0;
+    // With no neck below the class width allowed, a pad that needs a neck has no segments near the centre at all.
+    const nearCenter = inPad(center) ? entriesTo(() => center) : [];
+    const needsFarther = inPad(center) && !nearCenter.some(({ width, endsIn }) => width === classWidth && endsIn === 'node');
+    const fromCenter = addEntries('center', needsFarther ? [...nearCenter, ...fullWidthFarther()] : nearCenter);
     if (fromCenter > 0) return fromCenter === classWidth ? 'full-width-center' : necked('necked-center');
-    return addEntries('edge', (end) => edgeAnchor(pieces, center, end)) > 0 ? necked('necked-edge') : 'none';
+    return addEntries('edge', entriesTo((end) => edgeAnchor(pieces, center, end))) > 0 ? necked('necked-edge') : 'none';
   };
 
   const terminals = board.pads.flatMap((pad) => {
