@@ -44,6 +44,7 @@ describe('KiCad project rules', () => {
 
   it.each([
     '{', 'null', '[]', '{"board":1}', projectText({}, { min_track_width: '0.2' }), projectText({ classes: {} }),
+    projectText({}, { min_copper_edge_clearance: -0.5 }), projectText({ classes: [{ name: 'A', via_drill: -0.3 }] }),
     projectText({ classes: [{ name: 3 }] }), projectText({ classes: [{ name: 'A', priority: false }] }),
     projectText({ classes: [{ name: 'A', via_diameter: 0.4, via_drill: 0.4 }] }),
     projectText({ netclass_assignments: { A: 'Power' } }), projectText({ netclass_patterns: [{ pattern: 1, netclass: 'A' }] }),
@@ -110,6 +111,26 @@ describe('project-aware DSN and SES', () => {
     netclass_assignments: { A: ['Power'], B: ['Signal'] },
     netclass_patterns: [{ pattern: 'A*', netclass: 'Signal' }],
   }, { min_copper_edge_clearance: 0.4, min_via_diameter: 0.85 });
+
+  it.each([
+    [{ via_diameter: 0.8 }, 'Via[0-1]_800:320_um'],
+    [{ via_drill: 0.4 }, 'Via[0-1]_640:400_um'],
+  ] as const)('warns only for standalone overrides when a class specifies %j', (dimension, via) => {
+    const text = projectText({
+      classes: [
+        { name: 'Default', via_diameter: 0.64, via_drill: 0.32 },
+        { name: 'Power', track_width: 0.35, ...dimension },
+      ],
+      netclass_assignments: { A: ['Power'] },
+    });
+    expect(parseKicadPro(text).diagnostics).toEqual([]);
+    const converted = convertKicadPcb(pcb, { project: text });
+    expect(converted.diagnostics).toEqual([]);
+    expect(converted.dsn).toContain(via);
+    const { options, diagnostics } = kicadProToRuleOptions(text);
+    expect(diagnostics).toMatchObject([{ code: 'pro-not-enforced', severity: 'warning' }]);
+    expect(options?.netClasses?.['Power']).toStrictEqual({ width: 350 });
+  });
 
   it('rejects syntax errors and invalid inherited vias before emitting a DSN', () => {
     const invalid = projectText({ classes: [{ name: 'A', via_drill: 0.7 }], netclass_assignments: { A: ['A'] } });

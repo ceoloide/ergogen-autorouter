@@ -48,7 +48,7 @@ function lengths<K extends string>(fields: Fields, keys: Record<K, string>): Par
     if (!Object.hasOwn(keys, key)) continue;
     const value = own(fields, keys[key]);
     if (value == null) continue;
-    if (typeof value !== 'number' || !Number.isFinite(value * 10_000)) throw new SyntaxError(`${keys[key]} must be a finite number in mm`);
+    if (typeof value !== 'number' || !Number.isFinite(value * 10_000) || value < 0) throw new SyntaxError(`${keys[key]} must be a finite non-negative number in mm`);
     const um = Math.round(value * 10_000) / 10;
     if (um > 0) result[key] = um;
   }
@@ -72,7 +72,7 @@ function boardRules(root: Fields, diagnostics: Diagnostic[]): RuleOptions {
   return options;
 }
 
-function netClass(value: unknown, diagnostics: Diagnostic[]): KicadProNetClass {
+function netClass(value: unknown): KicadProNetClass {
   const fields = object(value, 'net_settings.classes entry');
   const name = string(own(fields, 'name'), 'class name');
   if (!name) throw new SyntaxError('class name must not be empty');
@@ -80,10 +80,8 @@ function netClass(value: unknown, diagnostics: Diagnostic[]): KicadProNetClass {
   if (priority != null && (typeof priority !== 'number' || !Number.isSafeInteger(priority))) throw new SyntaxError(`class "${name}" needs an integer priority`);
   const dimensions = lengths(fields, { width: 'track_width', clearance: 'clearance', viaDiameter: 'via_diameter', viaDrill: 'via_drill' });
   const { viaDiameter, viaDrill } = dimensions;
-  if (viaDiameter !== undefined && viaDrill !== undefined) {
-    if (viaDrill >= viaDiameter) throw new SyntaxError(`class "${name}": via_drill must be below via_diameter`);
-  } else if (viaDiameter !== undefined || viaDrill !== undefined) {
-    diagnostics.push(warning(`class "${name}": an incomplete via is omitted from RuleOptions. DSN export inherits the missing dimension`));
+  if (viaDiameter !== undefined && viaDrill !== undefined && viaDrill >= viaDiameter) {
+    throw new SyntaxError(`class "${name}": via_drill must be below via_diameter`);
   }
   return { name, ...dimensions, ...(priority == null ? {} : { priority }) };
 }
@@ -97,7 +95,7 @@ export function parseKicadPro(proText: string): { project?: KicadPro; diagnostic
     const settings = object(own(root, 'net_settings') ?? {}, 'net_settings');
     const classes = new Map<string, KicadProNetClass>();
     for (const value of array(own(settings, 'classes') ?? [], 'net_settings.classes')) {
-      const entry = netClass(value, diagnostics);
+      const entry = netClass(value);
       classes.set(entry.name, entry);
     }
     const assignments = new Map<string, string[]>();
@@ -131,6 +129,9 @@ export function kicadProToRuleOptions(proText: string): { options?: RuleOptions;
     if (width !== undefined) rule.width = width;
     if (clearance !== undefined) rule.clearance = clearance;
     if (viaDiameter !== undefined && viaDrill !== undefined) rule.via = { diameter: viaDiameter, drill: viaDrill };
+    if ((viaDiameter !== undefined) !== (viaDrill !== undefined)) {
+      diagnostics.push(warning(`class "${name}": an incomplete via is omitted from RuleOptions. DSN export inherits the missing dimension`));
+    }
     if (Object.keys(rule).length === 0) continue;
     if (name === 'Default') options.allNetClasses = rule;
     else classes.set(name, rule);
