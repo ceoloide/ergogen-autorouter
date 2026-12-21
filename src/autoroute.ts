@@ -73,9 +73,12 @@ export interface AutorouteResult {
   report: VerifyReport;
   diagnostics: Diagnostic[];
   stats: { passes: number; expansions: number; pitchNm: number };
-  /** Where the time went. It differs from run to run, unlike the rest of the result. */
+  /**
+   * Where the wall-clock time went. These are measurements, so they differ from run to run and from machine to machine,
+   * also when `stoppedBy` is not `time`; they are the one part of the result that is not deterministic.
+   */
   timings?: RoutePhaseTimings;
-  /** A summary of the board. */
+  /** A summary of the board. Deterministic, like `ses`. */
   board?: BoardMetrics;
 }
 
@@ -85,8 +88,9 @@ const DEFAULT_MAX_LATTICE_NODES = 24e6;
 
 /**
  * Routes the board of a DSN and returns the routing as an SES. The wires and vias of the DSN stay as they are, whatever
- * their type, and new wires may start and end in them. The result depends only on the arguments, unless
- * `stoppedBy` is `time`. It has no violation that the router introduced: connections with one are removed, and are
+ * their type, and new wires may start and end in them. Unless `stoppedBy` is `time`, `ses`, `status`, `stats`, `report`,
+ * `diagnostics` and `board` depend only on the arguments; `timings` is wall-clock time and differs from run to run. It
+ * has no violation that the router introduced: connections with one are removed, and are
  * then missing from the result. Lengths and skews that miss the targets of the rule options are only reported, in
  * `report.constraints` and as warnings: nothing is removed for them.
  *

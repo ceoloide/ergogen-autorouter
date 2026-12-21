@@ -41,7 +41,7 @@ console.log(result.report.unrouted, result.stats.passes);
 | `BusyError` | From a worker client that is already routing another board. |
 | `VERSION` | The version of the library. |
 
-The types `AutorouteOptions`, `AutorouteResult`, `RuleOptions`, `NetClassRule`, `CreepageRule`, `DiffPairRule`, `LengthRule`, `MatchGroupRule`, `RouteProgress`, `VerifyReport`, `Violation`, `ConstraintIssue`, `ConstraintKind`, `NetConnectivity`, `Diagnostic`, `DsnDocument`, `AutorouterClient`, `SerializableOptions`, `Request` and `Response` are exported too. `test/api-surface.test.ts` holds this surface fixed.
+The types `AutorouteOptions`, `AutorouteResult`, `RoutePhaseTimings`, `BoardMetrics`, `RuleOptions`, `NetClassRule`, `CreepageRule`, `DiffPairRule`, `LengthRule`, `MatchGroupRule`, `RouteProgress`, `VerifyReport`, `Violation`, `ConstraintIssue`, `ConstraintKind`, `NetConnectivity`, `Diagnostic`, `DsnDocument`, `AutorouterClient`, `SerializableOptions`, `Request` and `Response` are exported too. `test/api-surface.test.ts` holds this surface fixed.
 
 ### Options
 
@@ -95,10 +95,12 @@ Blind and buried vias need no option: a via padstack of the DSN with copper on o
 - `report`: what `verifySes` returns for `ses` with the same rules. `unrouted` counts the missing connections, `nets` has them per net, `routerIntroduced` holds the violations of the router's copper (always empty here), `preExisting` those that were in the DSN already, and `constraints` the lengths and skews that miss the targets of the [advanced rules](#advanced-rules).
 - `diagnostics`: warnings about the input, a `length-unmet`, `skew-unmet` or `length-branched-net-skipped` warning for each length that the router could not tune, and an `internal-legality` warning for each connection that the final check removed.
 - `stats`: `passes`, `expansions` and the lattice pitch `pitchNm`.
+- `timings` (optional): a `RoutePhaseTimings` with the wall-clock milliseconds of `parse`, `lattice`, `padAccess`, `negotiate`, `cleanup` and `verify`, and the `total`. It is a measurement: it differs from run to run, and nothing in the router reads it.
+- `board` (optional): a `BoardMetrics` summary of the board: `nets`, `routableNets`, `layers`, `routableLayers`, and the `widthUm` and `heightUm` of the outline (or of the pad copper if there is none).
 
 ### Determinism
 
-With the same DSN, options and library version, runs that finish without hitting a time limit give the same SES byte for byte, in the main thread or in a worker. The seed breaks ties between nets. The router uses the clock to schedule yields and enforce an optional time limit. For reproducible work limits, use `maxPasses` or `effortLimit` and omit `timeLimitMs`.
+With the same DSN, options and library version, runs that finish without hitting a time limit give the same SES byte for byte, in the main thread or in a worker; so do `stats`, `report` and `board`. Only `timings` differs, because it measures the clock. The seed breaks ties between nets. The router uses the clock to schedule yields and enforce an optional time limit. For reproducible work limits, use `maxPasses` or `effortLimit` and omit `timeLimitMs`.
 
 ### Cancellation
 

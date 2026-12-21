@@ -9,6 +9,7 @@ import type {
   AutorouteOptions,
   AutorouteResult,
   AutorouterClient,
+  BoardMetrics,
   ConstraintIssue,
   ConstraintKind,
   CreepageRule,
@@ -20,6 +21,7 @@ import type {
   NetClassRule,
   Request,
   Response,
+  RoutePhaseTimings,
   RouteProgress,
   RuleOptions,
   SerializableOptions,
@@ -163,6 +165,26 @@ interface SpecAutorouteResult {
   report: SpecVerifyReport;
   diagnostics: Diagnostic[];
   stats: { passes: number; expansions: number; pitchNm: number };
+  timings?: SpecRoutePhaseTimings;
+  board?: SpecBoardMetrics;
+}
+// Of T31a: observational, so not part of the determinism of the result.
+interface SpecRoutePhaseTimings {
+  readonly parse: number;
+  readonly lattice: number;
+  readonly padAccess: number;
+  readonly negotiate: number;
+  readonly cleanup: number;
+  readonly verify: number;
+  readonly total: number;
+}
+interface SpecBoardMetrics {
+  readonly nets: number;
+  readonly routableNets: number;
+  readonly layers: number;
+  readonly routableLayers: number;
+  readonly widthUm: number;
+  readonly heightUm: number;
 }
 type SpecSerializableOptions = Omit<SpecAutorouteOptions, 'signal' | 'onProgress'>;
 type SpecRequest =
@@ -195,6 +217,10 @@ describe('types of ARCHITECTURE §3.6', () => {
 
   it('the exported result is assignable to the result shape, which M8 extends with constraints', () => {
     expectTypeOf<AutorouteResult>().toExtend<SpecAutorouteResult>();
+    expectTypeOf<AutorouteResult['timings']>().toEqualTypeOf<SpecRoutePhaseTimings | undefined>();
+    expectTypeOf<AutorouteResult['board']>().toEqualTypeOf<SpecBoardMetrics | undefined>();
+    expectTypeOf<SpecRoutePhaseTimings>().toEqualTypeOf<RoutePhaseTimings>();
+    expectTypeOf<SpecBoardMetrics>().toEqualTypeOf<BoardMetrics>();
     expectTypeOf<VerifyReport>().toExtend<SpecVerifyReport>();
     expectTypeOf<VerifyReport>().toExtend<SpecM8VerifyReport>();
     expectTypeOf<SpecConstraintIssue>().toEqualTypeOf<ConstraintIssue>();
