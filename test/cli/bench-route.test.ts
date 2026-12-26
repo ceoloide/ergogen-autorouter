@@ -72,11 +72,19 @@ describe('bench route', { timeout: 60_000 }, () => {
     for (const [id, name] of [['crossing', 'search/crossing'], ['detour', 'route/detour'], ['narrow', 'access/too-narrow'], ['other', 'search/crossing']]) {
       compiled.write(`pcbench/${id}/unrouted.dsn`, readFixture(`router/${name}.dsn`));
     }
-    const entries = [['wired', 'required-goal'], ['example', 'ergogen-corpus']].map(([board_id, priority]) => ({ board_id, priority }));
+    const entries = [['ceoloide_corney_island_wired', 'required-goal'], ['ceoloide_mr_useful', 'corpus-harvest']].map(([board_id, priority]) => ({ board_id, priority }));
     compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: entries }));
-    compiled.write('ergogen/boards/wired/board.json', JSON.stringify({ rule_profile: { edge_clearance_um: 500, hole_clearance_um: 280 } }));
-    compiled.write('ergogen/boards/example/board.json', '{}');
-    for (const { board_id } of entries) compiled.write(`ergogen/boards/${board_id}/unrouted.dsn`, CROSSING);
+    compiled.write(
+      'ergogen/boards/groups.json',
+      JSON.stringify({ schema_version: 1, groups: { smoke: { title: 'Smoke', category: 'cadence', boards: ['ceoloide_mr_useful'] } } }),
+    );
+    compiled.write(
+      'ergogen/boards/ceoloide_corney_island_wired/board.json',
+      JSON.stringify({ rule_profile: { edge_clearance_um: 200, hole_clearance_um: 200 }, files: { unrouted_dsn: 'custom.dsn' } }),
+    );
+    compiled.write('ergogen/boards/ceoloide_mr_useful/board.json', '{}');
+    compiled.write('ergogen/boards/ceoloide_corney_island_wired/custom.dsn', CROSSING);
+    compiled.write('ergogen/boards/ceoloide_mr_useful/unrouted.dsn', CROSSING);
   });
 
   afterEach(() => {
@@ -168,24 +176,24 @@ describe('bench route', { timeout: 60_000 }, () => {
     expect(summary('route-a-2l-noplane').boards).toMatchObject([{ status: 'crash' }]);
   });
 
-  it('routes the ergogen-bench boards of a priority with the rule profile of each', () => {
+  it('routes the ergogen-bench boards of a priority or group with the rule profile of each', () => {
     expect(ergogen('--ergogen-set', 'required').status).toBe(0);
-    expect(summary('route').boards).toMatchObject([{ board: 'wired', clean: true }]);
-    ergogen('--ergogen-set', 'secondary');
-    expect(summary('route').boards).toMatchObject([{ board: 'example', clean: true }]);
+    expect(summary('route').boards).toMatchObject([{ board: 'ceoloide_corney_island_wired', clean: true }]);
+    expect(ergogen('--ergogen-set', 'smoke').status).toBe(0);
+    expect(summary('route').boards).toMatchObject([{ board: 'ceoloide_mr_useful', clean: true }]);
     ergogen('--ergogen-set', 'all');
-    expect(summary('route').boards).toMatchObject([{ board: 'wired' }, { board: 'example' }]);
-    expect(calls().slice(0, 2)).toEqual([{ edgeClearance: 500, holeClearance: 280 }, {}]);
+    expect(summary('route').boards).toMatchObject([{ board: 'ceoloide_corney_island_wired' }, { board: 'ceoloide_mr_useful' }]);
+    expect(calls().slice(0, 2)).toEqual([{ edgeClearance: 200, holeClearance: 200 }, {}]);
   });
 
   it('routes single ergogen-bench boards, with a flag in place of the rule profile', () => {
-    expect(ergogen('--board', 'wired', '--edge-clearance', '300').status).toBe(0);
-    expect(calls()).toEqual([{ edgeClearance: 300, holeClearance: 280 }]);
+    expect(ergogen('--board', 'ceoloide_corney_island_wired', '--edge-clearance', '300').status).toBe(0);
+    expect(calls()).toEqual([{ edgeClearance: 300, holeClearance: 200 }]);
   });
 
   it.each([
     ['no boards', [], 'route needs one of --set, --ergogen-set and --board'],
-    ['a set and single boards of ergogen-bench', ['--ergogen-set', 'all', '--board', 'wired'], 'route needs one of --set, --ergogen-set and --board'],
+    ['a set and single boards of ergogen-bench', ['--ergogen-set', 'all', '--board', 'ceoloide_corney_island_wired'], 'route needs one of --set, --ergogen-set and --board'],
     ['sets of both corpora', ['--set', 'tier-a', '--ergogen-set', 'all'], 'only one can be given'],
     ['an unknown ergogen-bench set', ['--ergogen-set', 'some'], 'there is no ergogen-bench set "some"'],
     ['an unknown ergogen-bench board', ['--board', 'crossing'], 'there is no board "crossing" in ergogen-bench'],
@@ -200,7 +208,7 @@ describe('bench route', { timeout: 60_000 }, () => {
   });
 
   it.each([['', []], [' with --report-only', ['--report-only']]])('exits with 2 if the selection has no board%s', (_case, flags) => {
-    compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: [{ board_id: 'wired', priority: 'another' }] }));
+    compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: [{ board_id: 'ceoloide_corney_island_wired', priority: 'another' }] }));
     writeManifest([board('other', 'B')]);
     for (const { status, stdout, stderr } of [ergogen('--ergogen-set', 'required', ...flags), pcbench(flags)]) {
       expect([status, stdout]).toEqual([2, '']);

@@ -279,23 +279,58 @@ describe('bench kicad-roundtrip', { timeout: 60_000 }, () => {
   const bench = (...args: string[]) => compiled.run(['bench', 'kicad-roundtrip', '--ergogen-bench-dir', 'ergogen', ...args]);
 
   beforeAll(() => {
-    const boards = { good: PCB, codes: CODES_PCB, zone: ZONE };
+    const boards = { good: PCB, codes: CODES_PCB, zone: ZONE, projected: PCB };
     compiled.write('ergogen/boards/catalog.json', JSON.stringify({
       boards: [
         { board_id: 'good', priority: 'required-goal' },
         { board_id: 'codes', priority: 'required-goal' },
-        { board_id: 'zone', priority: 'ergogen-corpus' },
+        { board_id: 'zone', priority: 'corpus-diy' },
+        { board_id: 'projected', priority: 'corpus-harvest' },
       ],
     }));
+    compiled.write(
+      'ergogen/boards/groups.json',
+      JSON.stringify({
+        schema_version: 1,
+        groups: {
+          goal: { title: 'Goal', category: 'feature', boards: ['good', 'codes'] },
+          projected: { title: 'Projected', category: 'feature', boards: ['projected'] },
+        },
+      }),
+    );
     for (const [id, pcb] of Object.entries(boards)) compiled.write(`ergogen/boards/${id}/unrouted.kicad_pcb`, pcb);
-    compiled.write('ergogen/boards/good/board.json', JSON.stringify({ rule_profile: { edge_clearance_um: 500, hole_clearance_um: 280 } }));
-    compiled.write('ergogen/boards/good/board.kicad_dru', DRU);
+    compiled.write(
+      'ergogen/boards/good/board.json',
+      JSON.stringify({ rule_profile: { edge_clearance_um: 500, hole_clearance_um: 280 }, files: { rules: 'custom.kicad_dru' } }),
+    );
+    compiled.write('ergogen/boards/good/custom.kicad_dru', DRU);
     compiled.write('ergogen/boards/codes/board.json', '{}');
     compiled.write('ergogen/boards/zone/board.json', '{}');
+    compiled.write(
+      'ergogen/boards/projected/board.json',
+      JSON.stringify({
+        rule_profile: { edge_clearance_um: 200, hole_clearance_um: 200 },
+        files: { project: 'custom.kicad_pro', rules: 'board.kicad_dru' },
+      }),
+    );
+    compiled.write(
+      'ergogen/boards/projected/custom.kicad_pro',
+      JSON.stringify({
+        board: { design_settings: { rules: { min_copper_edge_clearance: 0.4, min_hole_clearance: 0.25, min_via_diameter: 0.9 } } },
+        net_settings: {
+          classes: [
+            { name: 'Default', track_width: 0.2, clearance: 0.2, via_diameter: 0.6, via_drill: 0.3 },
+            { name: 'Power', track_width: 0.32, via_diameter: 0.65, via_drill: 0.35 },
+          ],
+          netclass_assignments: { A: ['Power'] },
+        },
+      }),
+    );
+    compiled.write('ergogen/boards/projected/board.kicad_dru', DRU);
   });
 
   it('passes boards whose round trip is complete, intact and the same in every run', async () => {
-    const { status, stdout } = bench('--ergogen-set', 'required', '--dru', '--repeat', '2');
+    const { status, stdout } = bench('--ergogen-set', 'goal', '--dru', '--repeat', '2');
     const lines = stdout.split('\n');
     expect(lines[0]).toBe('PASSED good (committed)');
     // KiCad's defaults, then the rule profile, then the board's .kicad_dru.
@@ -320,6 +355,16 @@ describe('bench kicad-roundtrip', { timeout: 60_000 }, () => {
     const { status, stdout } = bench('--board', 'good', '--hole-clearance', '320');
     expect(stdout).toContain('PASSED good (committed)\n  rules: {"edgeClearance":500,"holeClearance":320}\n  routed: ');
     expect(status).toBe(0);
+  });
+
+  it('reads files.project from board.json and layers it with rule_profile and --dru', () => {
+    const { status, stdout } = bench('--ergogen-set', 'projected', '--dru');
+    expect(status).toBe(0);
+    expect(stdout).toContain('PASSED projected (committed)\n');
+    expect(stdout).toContain('  rules: {"edgeClearance":400,"holeClearance":300,"minimums":{"viaDiameter":700}}, .kicad_dru: applied 1, partial 1\n');
+    const written = compiled.read('bench-out/kicad-roundtrip/projected.committed.routed.kicad_pcb');
+    expect(written).toContain('(width 0.32)');
+    expect(written).toContain('(size 0.7) (drill 0.35)');
   });
 
   it('fails a partial routing, a board it cannot export and a missing variant, unless only reporting', () => {

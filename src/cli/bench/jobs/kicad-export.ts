@@ -16,6 +16,7 @@ import { viaPadstackName } from '../../../model/via-name.js';
 import { verifyBoard } from '../../../verify/verify.js';
 import { openCorpusFile } from '../corpus.js';
 import { listAt, numberAt, objectAt, stringAt } from '../json.js';
+import { declaredFile } from '../route.js';
 import type { BoardJob } from '../runner.js';
 
 export interface KicadExportResult {
@@ -72,8 +73,11 @@ interface Project {
 }
 
 function readProject(root: string, pcbPath: string): Project | undefined {
-  const path = join(dirname(pcbPath), 'unrouted.kicad_pro');
-  if (!existsSync(path)) return undefined;
+  const dir = dirname(pcbPath);
+  const boardJsonPath = join(dir, 'board.json');
+  const declared = existsSync(boardJsonPath) ? declaredFile(JSON.parse(openCorpusFile([root], boardJsonPath)), 'project') : undefined;
+  const path = join(dir, declared ?? 'unrouted.kicad_pro');
+  if (declared === undefined && !existsSync(path)) return undefined;
   const project: unknown = JSON.parse(openCorpusFile([root], path));
   const has = (value: unknown, key: string): boolean => typeof value === 'object' && value !== null && (Object.getOwnPropertyDescriptor(value, key)?.value ?? null) !== null;
   const units = (value: unknown, key: string): number | undefined => (has(value, key) ? umToUnits(numberAt(value, key) * 1000) : undefined);

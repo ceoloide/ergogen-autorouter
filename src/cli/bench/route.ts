@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UsageError, countFlag, lengthFlag, textFlag } from '../args.js';
@@ -21,15 +21,14 @@ const DEFAULT_LEDGER_FILE = fileURLToPath(new URL('../../../bench/parity-ledger.
 /** For a board of ergogen-bench, whose catalog has no time budget. */
 const ERGOGEN_TIMEOUT_SECONDS = 600;
 
-/** The sets of ergogen-bench, as priorities in its catalog. `gated` is every set with a gate of its own. */
-const ERGOGEN_SETS: ReadonlyMap<string, readonly string[]> = new Map([
+/** The catalog-priority sets of ergogen-bench. `gated` is every priority with a gate of its own; `all` is every board. */
+const ERGOGEN_SETS: ReadonlyMap<string, readonly string[] | null> = new Map([
   ['required', ['required-goal']],
-  ['secondary', ['ergogen-corpus']],
   ['harvest', ['corpus-harvest']],
   ['split', ['corpus-split']],
   ['diy', ['corpus-diy']],
   ['gated', ['required-goal', 'corpus-harvest', 'corpus-split', 'corpus-diy']],
-  ['all', ['required-goal', 'ergogen-corpus', 'corpus-harvest', 'corpus-split', 'corpus-diy']],
+  ['all', null],
 ]);
 
 /** The limits of `--effort-limit`, `--max-passes` and `--max-lattice-nodes`, for the boards that the flags are given for. */
@@ -184,33 +183,83 @@ function selectErgogen(args: BenchArgs): Selected[] {
     throw new UsageError('route needs one of --set, --ergogen-set and --board');
   }
   const { root, ids, readJson } = selectErgogenBoards(args);
-  return ids.map((id) => ({
-    board: id,
-    dsnPath: join(root, 'boards', id, 'unrouted.dsn'),
-    timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
-    root,
-    rules: rulesOf(args, profileOf(readJson(id, 'board.json'))),
-    limits: {},
-  }));
+  return ids.map((id) => {
+    const boardJson = readJson(id, 'board.json');
+    return {
+      board: id,
+      dsnPath: join(root, 'boards', id, declaredFile(boardJson, 'unrouted_dsn') ?? 'unrouted.dsn'),
+      timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
+      root,
+      rules: rulesOf(args, profileOf(boardJson)),
+      limits: {},
+    };
+  });
 }
 
 /**
- * The ergogen-bench boards of `--ergogen-set`, of `all` without it, restricted to those of `--board` if it is given, in
+ * The ergogen-bench boards of `--ergogen-set` (a group in `boards/groups.json`, or a catalog-priority set), or of
+ * `all` without it, restricted to those of `--board` if it is given. Groups keep their own order; catalog sets keep
  * catalog order. `readJson` reads a JSON file under `boards/`. Throws `UsageError` for an unknown set or board.
  */
 export function selectErgogenBoards(args: BenchArgs): { root: string; ids: string[]; readJson: (...path: readonly string[]) => unknown } {
-  const set = textFlag(args.flags, 'ergogen-set');
-  const priorities = ERGOGEN_SETS.get(set ?? 'all');
-  if (priorities === undefined) throw new UsageError(`there is no ergogen-bench set "${set}", only ${[...ERGOGEN_SETS.keys()].join(', ')}`);
-
   const root = corpusPath(args, 'ergogen-bench-dir');
   const readJson = (...path: readonly string[]): unknown => JSON.parse(openCorpusFile([root], join(root, 'boards', ...path)));
-  const ids = listAt(readJson('catalog.json'), 'boards')
-    .filter((entry) => priorities.includes(stringAt(entry, 'priority')))
-    .map((entry) => stringAt(entry, 'board_id'));
+  const catalog = listAt(readJson('catalog.json'), 'boards');
+  const knownIds = new Set(catalog.map((entry) => stringAt(entry, 'board_id')));
+  const groups = readErgogenGroups(root, readJson);
+
+  const set = textFlag(args.flags, 'ergogen-set');
+  let ids: string[];
+  if (set === undefined) {
+    ids = [...knownIds];
+  } else {
+    const groupBoards = groups.get(set);
+    if (groupBoards !== undefined) {
+      const missing = groupBoards.find((id) => !knownIds.has(id));
+      if (missing !== undefined) throw new Error(`boards/groups.json group "${set}" references unknown board "${missing}"`);
+      ids = [...groupBoards];
+    } else {
+      const priorities = ERGOGEN_SETS.get(set);
+      if (priorities === undefined) {
+        const choices =
+          groups.size > 0
+            ? `groups (${[...groups.keys()].join(', ')}) or catalog sets (${[...ERGOGEN_SETS.keys()].join(', ')})`
+            : [...ERGOGEN_SETS.keys()].join(', ');
+        throw new UsageError(`there is no ergogen-bench set "${set}", only ${choices}`);
+      }
+      ids = catalog
+        .filter((entry) => priorities === null || priorities.includes(stringAt(entry, 'priority')))
+        .map((entry) => stringAt(entry, 'board_id'));
+    }
+  }
+
   const unknown = args.boards.find((id) => !ids.includes(id));
   if (unknown !== undefined) throw new UsageError(`there is no board "${unknown}" in ergogen-bench`);
   return { root, ids: ids.filter((id) => args.boards.length === 0 || args.boards.includes(id)), readJson };
+}
+
+/** Reads `boards/groups.json` if present, mapping each group name to its board IDs in group order. */
+function readErgogenGroups(root: string, readJson: (...path: readonly string[]) => unknown): Map<string, readonly string[]> {
+  if (!existsSync(join(root, 'boards', 'groups.json'))) return new Map();
+  const entries = Object.entries(objectAt(readJson('groups.json'), 'groups'));
+  return new Map(
+    entries.map(([name, group]) => [
+      name,
+      listAt(group, 'boards').map((id) => {
+        if (typeof id !== 'string') throw new Error(`boards/groups.json group "${name}" has a non-string board id`);
+        return id;
+      }),
+    ]),
+  );
+}
+
+/** A relative filename declared under `files.<key>` in a `board.json` or catalog entry, if present. */
+export function declaredFile(board: unknown, key: string): string | undefined {
+  if (typeof board !== 'object' || board === null || !('files' in board)) return undefined;
+  const files = (board as Readonly<Record<string, unknown>>)['files'];
+  if (typeof files !== 'object' || files === null) return undefined;
+  const value = (files as Readonly<Record<string, unknown>>)[key];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 /** The `rule_profile` of a `board.json`, which not every board has. */

@@ -9,8 +9,8 @@ import { type BoardJob, type BoardOutcome, runJobs } from './runner.js';
 
 /** The boards whose input wiring the SES must echo, with the number of their wires. */
 const ECHOED_WIRES: ReadonlyMap<string, number> = new Map([
-  ['corney-island-wired', 204],
-  ['corney-island-wireless', 211],
+  ['ceoloide_corney_island_wired', 204],
+  ['ceoloide_corney_island_wireless', 211],
 ]);
 
 /** What ARCHITECTURE.md §3.2 counts for each normalisation on the unrouted parity boards. */

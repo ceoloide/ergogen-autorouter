@@ -3,8 +3,8 @@ import { dirname, join } from 'node:path';
 import { UsageError, countFlag, lengthFlag, textFlag } from '../args.js';
 import type { BenchCommand } from './command.js';
 import type { KicadRoundtripResult } from './jobs/kicad-roundtrip.js';
-import { VARIANTS, counts, variantsOf } from './kicad-export.js';
-import { selectErgogenBoards } from './route.js';
+import { VARIANTS, VARIANT_FILE_KEYS, counts, variantsOf } from './kicad-export.js';
+import { declaredFile, selectErgogenBoards } from './route.js';
 import { type BoardJob, type BoardOutcome, runJobs } from './runner.js';
 
 /** Like `bench route` for a board of ergogen-bench. */
@@ -46,17 +46,19 @@ export const kicadRoundtripCommand: BenchCommand = {
     const edgeClearance = lengthFlag(args.flags, 'edge-clearance');
     const holeClearance = lengthFlag(args.flags, 'hole-clearance');
     const reportOnly = args.flags['report-only'] === true;
-    const { root, ids } = selectErgogenBoards(args);
+    const { root, ids, readJson } = selectErgogenBoards(args);
     if (ids.length === 0) throw new UsageError('no board is selected, so there is nothing to gate');
 
+    const boardMeta = new Map(ids.map((board) => [board, readJson(board, 'board.json')]));
     const runs = ids.flatMap((board) => variants.map((variant) => ({ board, variant })));
     const jobs = runs.flatMap(({ board, variant }) =>
       Array.from({ length: repeat }, (_, run): BoardJob => {
         // Runs after the first write to a directory of their own, so that a difference can be looked into.
         const outPath = join(args.out, 'kicad-roundtrip', ...(run === 0 ? [] : [`repeat-${run + 1}`]), `${board}.${variant}.routed.kicad_pcb`);
+        const pcbName = declaredFile(boardMeta.get(board), VARIANT_FILE_KEYS.get(variant) ?? '') ?? VARIANTS.get(variant) ?? '';
         return {
           board,
-          dsnPath: join(root, 'boards', board, VARIANTS.get(variant) ?? ''),
+          dsnPath: join(root, 'boards', board, pcbName),
           timeoutSeconds: TIMEOUT_SECONDS,
           job: 'kicad-roundtrip',
           args: {

@@ -39,7 +39,7 @@ beforeEach(() => {
     compiled.write(`pcbench/${id}/reference-routed.dsn`, GOOD);
   }
   for (const id of ['b', 'stress']) compiled.write(`pcbench/${id}/unrouted.dsn`, NORMALISED);
-  const ergogen = { 'corney-island-wired': wired(204), 'corney-island-wireless': wired(211), other: GOOD };
+  const ergogen = { ceoloide_corney_island_wired: wired(204), ceoloide_corney_island_wireless: wired(211), other: GOOD };
   compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: Object.keys(ergogen).map((id) => ({ board_id: id })) }));
   for (const [id, text] of Object.entries(ergogen)) compiled.write(`ergogen/boards/${id}/unrouted.dsn`, text);
 });
@@ -59,8 +59,8 @@ describe('bench parse', { timeout: 30_000 }, () => {
       'reference-routed.dsn: 3 of 3 build a board without errors',
       'write then reparse: 9 of 9 DSNs give back the same document',
       'pin references: 12 resolved, 0 unresolved',
-      'corney-island-wired: the SES echoes 204 protected wires, expected 204',
-      'corney-island-wireless: the SES echoes 211 protected wires, expected 211',
+      'ceoloide_corney_island_wired: the SES echoes 204 protected wires, expected 204',
+      'ceoloide_corney_island_wireless: the SES echoes 211 protected wires, expected 211',
       'normalisations on 2 unrouted parity boards:',
       '  netless-pad-adopted: 1 on 1 boards (§3.2: 169 on 19 boards)',
       '  hole-exempt: 0 on 0 boards (§3.2: 63 on 10 boards)',
@@ -88,8 +88,8 @@ describe('bench parse', { timeout: 30_000 }, () => {
       () => compiled.write('pcbench/a/unrouted.dsn', UNWRITABLE),
       'ROUND TRIP FAILED a/unrouted.dsn: the name "N\\"1" cannot be written to a DSN file',
     ],
-    ['an echoed wire is missing', () => compiled.write('ergogen/boards/corney-island-wired/unrouted.dsn', wired(203)), 'echoes 203 protected wires, expected 204'],
-    ['a required board is not in the catalog', () => compiled.write('ergogen/boards/catalog.json', '{"boards":[]}'), 'corney-island-wired: the SES echoes 0 protected wires'],
+    ['an echoed wire is missing', () => compiled.write('ergogen/boards/ceoloide_corney_island_wired/unrouted.dsn', wired(203)), 'echoes 203 protected wires, expected 204'],
+    ['a required board is not in the catalog', () => compiled.write('ergogen/boards/catalog.json', '{"boards":[]}'), 'ceoloide_corney_island_wired: the SES echoes 0 protected wires'],
     ['a DSN is missing', () => compiled.write('ergogen/boards/catalog.json', '{"boards":[{"board_id":"gone"}]}'), 'FAILED gone/unrouted.dsn: ENOENT'],
   ])('misses the gate when %s', (_case, change, message) => {
     change();
@@ -103,10 +103,10 @@ describe('bench parse', { timeout: 30_000 }, () => {
   it('restricts the run to a set or to single boards', () => {
     expect(parse('--set', 'tier-a').stdout).toContain('unrouted.dsn: 1 of 1 build');
     expect(JSON.parse(compiled.read('bench-out/parse-tier-a.json'))).toMatchObject({ boards: [{ board: 'a' }, { board: 'a' }] });
-    const { status, stdout } = parse('--board', 'corney-island-wired', '--board', 'b');
+    const { status, stdout } = parse('--board', 'ceoloide_corney_island_wired', '--board', 'b');
     expect(status).toBe(0);
     expect(stdout).toContain('unrouted.dsn: 2 of 2 build');
-    expect(stdout).not.toContain('corney-island-wireless');
+    expect(stdout).not.toContain('ceoloide_corney_island_wireless');
   });
 
   it.each([
