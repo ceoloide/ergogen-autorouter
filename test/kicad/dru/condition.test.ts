@@ -33,6 +33,13 @@ describe('parseDruCondition', () => {
     expect(parseDruCondition('"SMD" != B.Pad_Type')).toEqual({ kind: 'match', item: 'B', property: 'Pad_Type', value: 'SMD', equal: false });
   });
 
+  it('reads isPlated() of A and B', () => {
+    expect(parseDruCondition('!A.isPlated() && B.isPlated()')).toEqual({
+      kind: 'and',
+      terms: [{ kind: 'not', operand: { kind: 'plated', item: 'A' } }, { kind: 'plated', item: 'B' }],
+    });
+  });
+
   it('binds ! tighter than comparisons, and && tighter than ||', () => {
     expect(parseDruCondition("A.Type == 'Via' || !(B.Type != 'Pad') && A.Type == 'Track'")).toEqual({
       kind: 'or',
@@ -64,6 +71,9 @@ describe('parseDruCondition', () => {
     'A.Hole_Size > 0.3mm + 2 * 1mil',
     '-A.Width < -0.2mm',
     'isPlated()',
+    'A.isPlated',
+    "A.isPlated('x')",
+    'A.isPlated() == 1',
     "'Pad'",
     'A.Type',
   ])('reads %s as one term that is not understood', (text) => {
@@ -121,8 +131,17 @@ describe('evaluateDruCondition', () => {
     expect(onEachKind("A.Pad_Type != 'S?D'")).toEqual(DRU_ITEM_KINDS.map(() => 'maybe'));
   });
 
+  it('takes vias and through-hole pads as plated, and items without a plated hole as not', () => {
+    expect(onEachKind('A.isPlated()')).toEqual(['no', 'yes', 'no', 'yes', 'no', 'no']);
+    expect(onEachKind('!A.isPlated()')).toEqual(['yes', 'no', 'yes', 'no', 'yes', 'yes']);
+    expect(onPair("!A.isPlated() && B.Type == 'Track'", 'pad-npth', 'track')).toBe('yes');
+    expect(onPair("!A.isPlated() && B.Type == 'Track'", 'via', 'track')).toBe('no');
+    expect(onPair('B.isPlated()', 'track', 'via')).toBe('yes');
+  });
+
   it('cannot tell a term on B for a constraint on one item', () => {
     expect(onEachKind("B.Type == 'Pad'")).toEqual(DRU_ITEM_KINDS.map(() => 'maybe'));
+    expect(onEachKind('B.isPlated()')).toEqual(DRU_ITEM_KINDS.map(() => 'maybe'));
     expect(onEachKind("A.Type == 'Via' && B.Type == 'Pad'")).toEqual(['no', 'maybe', 'no', 'no', 'no', 'no']);
   });
 

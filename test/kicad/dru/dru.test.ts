@@ -165,6 +165,14 @@ describe('lowering', () => {
     expect(lower(one('hole_clearance (min 0.3mm)', condition("A.Pad_Type == 'NPTH, mechanical'"))).options).toEqual({ holeClearance: 300 });
   });
 
+  it('does not hold vias to a rule for unplated holes', () => {
+    const unplated = condition('!A.isPlated()');
+    expect(lower(one('hole_size (min 0.5mm)', unplated)).options).toEqual({});
+    expect(lower(one('hole_size (min 0.3mm)', condition('A.isPlated()'))).options).toEqual({ minimums: { viaDrill: 300 } });
+    expect(lower(one('hole_clearance (min 0.3mm)', condition("!A.isPlated() && B.Type == 'Track'"))).options).toEqual({ holeClearance: 300 });
+    expect(lower(one('hole_clearance (min 0.3mm)', condition("A.isPlated() && B.Type == 'Track'"))).options).toEqual({});
+  });
+
   it('gives an empty object for a file without rules', () => {
     expect(kicadDruToRuleOptions('# nothing\n(version 1)\n')).toEqual({ options: {}, outcomes: [], diagnostics: [] });
     expect(kicadDruToRuleOptions('')).toEqual({ options: {}, outcomes: [], diagnostics: [] });
@@ -177,6 +185,7 @@ describe('outcomes', () => {
     expect(judged('track_width (min 0.2mm)')).toEqual(['applied', false, []]);
     expect(judged('via_diameter (min 0.5mm)')).toEqual(['applied', false, []]);
     expect(judged('hole_size (min 0.3mm)')).toEqual(['applied', false, []]);
+    expect(judged('hole_size (min 0.3mm)', condition('A.isPlated()'))).toEqual(['applied', false, []]);
     expect(judged('edge_clearance (min 0.3mm)')).toEqual(['applied', false, []]);
     expect(judged('clearance (min 0.2mm)', condition("A.Type == 'Track' && B.Type == 'Pad'"))).toEqual(['applied', false, []]);
   });
@@ -223,6 +232,7 @@ describe('outcomes', () => {
   it.each([
     ['pad clearance', 'clearance (min 0.2mm)', condition("A.Type == 'Pad' && B.Type == 'Pad'")],
     ['pad drills', 'hole_size (min 0.2mm)', condition("A.Type == 'Pad'")],
+    ['unplated drills', 'hole_size (min 0.5mm)', condition('!A.isPlated()')],
     ['a type outside the table on pads', 'connection_width (min 0.2mm)', condition("A.Type == 'Pad' && B.Type == 'Pad'")],
     ['hole_clearance between pads', 'hole_clearance (min 0.3mm)', condition("A.Type == 'Pad' && B.Type == 'Pad'")],
     ['hole_clearance between tracks', 'hole_clearance (min 0.3mm)', condition("A.Type == 'Track' && B.Type == 'Track'")],
@@ -253,7 +263,7 @@ describe('outcomes', () => {
     expect(judged('clearance (min 0.2mm)', condition("A.NetClass == 'Power'"))).toEqual(['applied', true, []]);
     expect(judged('clearance (min 0.2mm)', '(layer outer)')).toEqual(['applied', true, []]);
     expect(judged('track_width (min 0.2mm)', condition("B.Type == 'Pad'"))).toEqual(['applied', true, []]);
-    expect(judged('annular_width (min 0.2mm)', condition("A.isPlated()"))).toEqual(['not-enforced', true, ['dru-not-enforced']]);
+    expect(judged('annular_width (min 0.2mm)', condition("A.Net == B.Net"))).toEqual(['not-enforced', true, ['dru-not-enforced']]);
     // A term that cannot matter for a track or via does not approximate.
     expect(judged('hole_size (min 0.2mm)', condition("A.Type == 'Via' || A.Type == 'Zone'"))).toEqual(['applied', false, []]);
     expect(judged('clearance (min 0.2mm)', `(layer outer) ${condition("A.Type == 'Pad' && B.Type == 'Pad'")}`)).toEqual(['input-only', false, []]);

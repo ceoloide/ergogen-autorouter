@@ -1,6 +1,6 @@
 /**
- * The `(condition "…")` of a `.kicad_dru` rule, read as a three-valued predicate over kinds of item. Only the type
- * and the pad type of `A` and `B` are understood; every other term may be true or false.
+ * The `(condition "…")` of a `.kicad_dru` rule, read as a three-valued predicate over kinds of item. Only the type,
+ * the pad type and `isPlated()` of `A` and `B` are understood; every other term may be true or false.
  */
 
 /**
@@ -19,6 +19,8 @@ export type DruCondition =
   | { readonly kind: 'not'; readonly operand: DruCondition }
   /** `A.Type == 'Pad'`, `B.Pad_Type != 'SMD'`, either way round. */
   | { readonly kind: 'match'; readonly item: 'A' | 'B'; readonly property: 'Type' | 'Pad_Type'; readonly value: string; readonly equal: boolean }
+  /** `A.isPlated()`. */
+  | { readonly kind: 'plated'; readonly item: 'A' | 'B' }
   /** Any other term. */
   | { readonly kind: 'unknown' };
 
@@ -170,16 +172,21 @@ export function parseDruCondition(text: string): DruCondition {
     }
     return postfix();
   };
-  const args = (): void => {
+  /** Reads the arguments of a call and gives their number. */
+  const args = (): number => {
+    let count = 0;
     expectOp('(');
     if (!isOp(')')) {
       nested(or);
+      count += 1;
       while (isOp(',')) {
         next += 1;
         nested(or);
+        count += 1;
       }
     }
     expectOp(')');
+    return count;
   };
   const postfix = (): Expr => {
     const token = peek();
@@ -204,8 +211,8 @@ export function parseDruCondition(text: string): DruCondition {
         const name = peek();
         if (name?.kind !== 'ident') return fail('expected a property name after "."');
         next += 1;
-        if (isOp('(')) args();
-        else expr = { kind: 'property', item: token.text, name: name.text };
+        if (!isOp('(')) expr = { kind: 'property', item: token.text, name: name.text };
+        else if (args() === 0 && name.text === 'isPlated') expr = { kind: 'plated', item: token.text };
       }
     } else {
       return fail(`unexpected "${token.text}"`);
@@ -284,6 +291,12 @@ export function evaluateDruCondition(condition: DruCondition, a: DruItemKind, b:
       if (kind === null) return 'maybe';
       const truth = matchTruth(condition.property, condition.value, kind);
       return condition.equal ? truth : NOT[truth];
+    }
+    case 'plated': {
+      const kind = condition.item === 'A' ? a : b;
+      if (kind === null) return 'maybe';
+      // KiCad: "true if the object is a plated hole (in a pad or via)".
+      return kind === 'via' || kind === 'pad-pth' ? 'yes' : 'no';
     }
     case 'unknown':
       return 'maybe';
