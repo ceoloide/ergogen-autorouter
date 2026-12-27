@@ -96,21 +96,21 @@ describe('a hole or cutout in pad copper of exactly one net', () => {
 describe('a rule area over the centre of a connected pad on its layer', () => {
   const { board, diagnostics } = build(fixture('rule-area-released'));
 
-  it('is not enforced, whatever it blocks; the same area on the other layer is', () => {
+  it('is not enforced if it blocks wires; the same area on the other layer is, and so is one that blocks only vias', () => {
     expect(board.ruleAreas.map(({ layer, blocks, enforced }) => [layer, blocks, enforced])).toEqual([
       [0, 'wires-and-vias', false],
       [1, 'wires-and-vias', true],
       [1, 'wires-and-vias', false],
       // The net of this pad has two pads only because this one has joined it.
       [0, 'wires-and-vias', false],
-      [0, 'vias', false],
+      [0, 'vias', true],
     ]);
   });
 
   it('is reported once, however many pads it covers', () => {
-    const released = (index: number, pin: string, keyword = 'keepout'): string => `warning rule-area-not-enforced pcb/structure/${keyword} ${index} "${pin}" "J1"`;
+    const released = (index: number, pin: string): string => `warning rule-area-not-enforced pcb/structure/keepout ${index} "${pin}" "J1"`;
     expect(diagnostics[0]?.code).toBe('netless-pad-adopted');
-    expect(summary(diagnostics.slice(1))).toEqual([released(0, 'a1'), released(2, 'a2'), released(3, 'adopted'), released(4, 'a1', 'via_keepout')]);
+    expect(summary(diagnostics.slice(1))).toEqual([released(0, 'a1'), released(2, 'a2'), released(3, 'adopted')]);
   });
 
   it('is enforced beside the centre, on another layer, over unconnected pads, around a pad in its window, and over no pad', () => {
@@ -134,7 +134,7 @@ describe('a rule area over the centre of a connected pad on its layer', () => {
 });
 
 describe('the outline', () => {
-  it('is not enforced if the centre of a connected pad is outside it', () => {
+  it('is not enforced if a connected pad lies wholly outside it', () => {
     const { board, diagnostics } = build(fixture('outline-released'));
     expect(board.outline?.enforced).toBe(false);
     expect(summary(diagnostics)).toEqual(['warning outline-not-enforced pcb/structure/boundary "outside" "J1"']);
@@ -144,14 +144,20 @@ describe('the outline', () => {
     expect(buildClean(fixture('outline-kept')).outline?.enforced).toBe(true);
   });
 
-  it('is not enforced if the centre of a connected pad is on its edge', () => {
+  it.each([
+    ['centred on its edge', 1000, true],
+    ['centred outside it, with copper inside', 1099, true],
+    ['wholly outside it', 1101, false],
+  ])('is enforced unless a connected pad lies wholly outside it: a pad %s', (_, x, enforced) => {
     const text = dsn({
       structure: '(boundary (path pcb 0 0 0 1000 0 1000 1000 0 1000))',
       placement: '(component I (place A 0 0 front 0))',
-      library: '(image I (pin V 1 500 500) (pin V 2 1000 500))',
+      library: `(image I (pin P 1 500 500) (pin P 2 ${x} 500)) (padstack P (shape (rect F -100 -50 100 50)) (attach off))`,
       network: '(net N (pins A-1 A-2))',
     });
-    expect(build(text).board.outline?.enforced).toBe(false);
+    const { board, diagnostics } = build(text);
+    expect(board.outline?.enforced).toBe(enforced);
+    expect(summary(diagnostics)).toEqual(enforced ? [] : ['warning outline-not-enforced pcb/structure/boundary "2" "A"']);
   });
 });
 

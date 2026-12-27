@@ -56,10 +56,10 @@ describe('the keepouts and via_keepouts of an image', () => {
     );
   });
 
-  it('does not enforce an area over the centre of a connected pad, like one of the structure', () => {
+  it('does not enforce an area that blocks wires over the centre of a connected pad, like one of the structure', () => {
     const placement = '(component I (place A 0 0 front 0) (place B 9000 0 front 0))';
     const library = '(image I (pin V 1 0 0) (keepout "" (rect F -1000 -1000 1000 1000)) (via_keepout "" (circle B 2000)))';
-    expect(outcome(dsn({ placement, library, network: '(net N (pins A-1 B-1))' }))).toEqual(Array.from({ length: 4 }, () => 'warning rule-area-not-enforced'));
+    expect(outcome(dsn({ placement, library, network: '(net N (pins A-1 B-1))' }))).toEqual(Array.from({ length: 2 }, () => 'warning rule-area-not-enforced'));
   });
 
   it('reports a layer that does not exist, or a point that the placement moves out of bounds', () => {

@@ -135,7 +135,7 @@ describe('random boards with planes', () => {
       `(plane B (polygon L${layers - 1} 0 3000 500 7500 1000 6000 4000 3000 500)) (plane Wide (polygon L${Math.min(1, layers - 1)} 0 1000 1000 7000 1500 6500 7000 1500 6000 1000 1000) (window (polygon L0 0 3000 3000 5000 3000 5000 4500 3000 3000))) (boundary`,
     );
 
-  it.each(STACKS.map((stack, index) => ({ name: stack.join('-'), stack, seed: 20261240 + index })))('have the cheapest paths to them: $name', ({ stack, seed }) => {
+  it.each(STACKS.map((stack, index) => ({ name: stack.join('-'), stack, seed: 20261252 + index })))('have the cheapest paths to them: $name', ({ stack, seed }) => {
     const random = generator(seed);
     const seen = { found: 0, drops: 0, priced: 0 };
     for (let run = 0; run < 8; run++) {

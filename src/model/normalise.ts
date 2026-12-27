@@ -1,6 +1,6 @@
 import type { Diagnostic } from '../dsn/diagnostics.js';
 import { contains, intersects } from '../geom/distance.js';
-import { type BBox, type Shape, bbox, capsule, circle } from '../geom/shapes.js';
+import { type BBox, type Shape, bbox, capsule, circle, region } from '../geom/shapes.js';
 import type { Point } from '../geom/point.js';
 import { EPS } from '../geom/units.js';
 import type { Board, Cutout, Hole, LayerId, NetId, Pad } from './board.js';
@@ -148,28 +148,32 @@ function connectedPads({ pads, nets, wiring }: Board): Pad[] {
   return pads.filter(({ net }) => net !== null && (nets[net]?.pads.length ?? 0) + (inputVias[net] ?? 0) >= 2);
 }
 
-/** A rule area over the centre of a connected pad would make the pad unreachable. */
+/**
+ * A rule area over the centre of a connected pad would make the pad unreachable. One that blocks only vias does not:
+ * a wire can still reach the pad.
+ */
 function releaseRuleAreas(board: Board, warn: Warn): Board {
   const connected = connectedPads(board);
   return {
     ...board,
     ruleAreas: board.ruleAreas.map((area, index) => {
-      if (!area.enforced) return area;
+      if (!area.enforced || area.blocks === 'vias') return area;
       const pad = connected.find(({ center, copper }) => copper.some(({ layer }) => layer === area.layer) && contains(area.shape, center));
       if (pad === undefined) return area;
-      const path = area.blocks === 'vias' ? 'pcb/structure/via_keepout' : 'pcb/structure/keepout';
-      warn('rule-area-not-enforced', path, `rule area ${index} contains the centre of pad "${pad.pin}" of "${pad.ref}": it is not enforced`);
+      warn('rule-area-not-enforced', 'pcb/structure/keepout', `rule area ${index} contains the centre of pad "${pad.pin}" of "${pad.ref}": it is not enforced`);
       return { ...area, enforced: false };
     }),
   };
 }
 
-/** An outline with a connected pad outside it, or on its edge, is not the limit of the routing. */
+/** An outline with all the copper of a connected pad outside it is not the limit of the routing. */
 function releaseOutline(board: Board, warn: Warn): Board {
   const { outline } = board;
-  if (outline === null || !outline.enforced) return board;
-  const pad = connectedPads(board).find(({ center }) => contains(outline.shape, center));
+  if (outline === null || !outline.enforced || outline.shape.skeleton.kind !== 'region') return board;
+  // The outline is an inverted region: its rings are the board.
+  const inside = region(outline.shape.skeleton.rings);
+  const pad = connectedPads(board).find(({ copper }) => copper.every(({ shape }) => !intersects(shape, inside)));
   if (pad === undefined) return board;
-  warn('outline-not-enforced', 'pcb/structure/boundary', `the centre of pad "${pad.pin}" of "${pad.ref}" is not inside the outline: the outline is not enforced`);
+  warn('outline-not-enforced', 'pcb/structure/boundary', `pad "${pad.pin}" of "${pad.ref}" lies wholly outside the outline: the outline is not enforced`);
   return { ...board, outline: { ...outline, enforced: false } };
 }
