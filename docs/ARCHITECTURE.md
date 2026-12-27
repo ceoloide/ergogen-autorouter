@@ -187,8 +187,8 @@ Evidence for the first two rows: on 116 of 133 boards the count of named-layer k
 |---|---|---|
 | A net-less pad whose copper intersects copper of exactly one net belongs to that net | Overlapping copper is one conductor | 169 pads on 19 boards |
 | A hole or cutout that intersects the pad copper of exactly one net, and lies in it (a hole with its centre in that copper, a cutout with all its corners), does not obstruct that net | It is that pad's own drill or slot. KiCad writes an unplated hole wider than its drill by the clearance, so a hole beside a pad can meet the pad without being its drill | 63 holes on 10 boards; cutouts on 3 |
-| A rule area that contains the centre of a connected pad (a pad of a net with at least two pads and input vias together) on its layer is not enforced on that layer | The pad cannot be reached otherwise | 8 of 222 rule areas, on 6 boards |
-| The outline is enforced only if every connected pad centre lies inside it | Otherwise the outline is not the routing limit | 2 boards |
+| A rule area that blocks wires and contains the centre of a connected pad (a pad of a net with at least two pads and input vias together) on its layer is not enforced on that layer. One that blocks only vias stays enforced | The pad cannot be reached otherwise. A wire can reach a pad in an area that blocks only vias | 5 rule areas on 4 boards |
+| The outline is not enforced if the copper of a connected pad lies wholly outside it. A pad over the edge, such as a castellated one, keeps it enforced | The outline is then not the routing limit. A pad over the edge can be reached from inside | 1 board |
 
 On Corney none of the four triggers.
 
