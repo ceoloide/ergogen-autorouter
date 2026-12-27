@@ -29,12 +29,12 @@ describe('loadBoard', () => {
   });
 
   it('throws UnsupportedBoardError with all diagnostics, and the first error as its message', () => {
-    const error = thrown(dsn({ structure: '(wire_keepout "" (circle F 100))', library: '(padstack P (attach on))' }));
+    const error = thrown(dsn({ structure: '(bend_keepout "" (circle F 100))', library: '(padstack P (attach on))' }));
     expect(error).toBeInstanceOf(UnsupportedBoardError);
     expect(error).toMatchObject({
       name: 'UnsupportedBoardError',
-      message: '"(wire_keepout" is not supported: the obstacle would be missing',
-      diagnostics: [{ code: 'unknown-keyword' }, { code: 'unsupported-wire-keepout' }, { code: 'unsupported-attach' }],
+      message: '"(bend_keepout" is not supported: the obstacle would be missing',
+      diagnostics: [{ code: 'unknown-keyword' }, { code: 'unsupported-bend-keepout' }, { code: 'unsupported-attach' }],
     });
   });
 

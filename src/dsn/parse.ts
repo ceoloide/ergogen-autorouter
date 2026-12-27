@@ -67,13 +67,15 @@ function parseResolution(node: Node | undefined): DsnDocument['resolution'] {
 }
 
 function parseStructure(node: Node | undefined): DsnDocument['structure'] {
-  const lists = node?.children(['boundary', 'rule'], ['layer', 'plane', 'keepout', 'via_keepout', 'via']);
+  const lists = node?.children(['boundary', 'rule'], ['layer', 'plane', 'keepout', 'via_keepout', 'wire_keepout', 'via']);
+  const wireKeepouts = parseKeepouts(lists?.all('wire_keepout'));
   return {
     layers: lists?.all('layer').map(parseLayer) ?? [],
     boundary: lists?.one('boundary')?.children([], SHAPES).all(...SHAPES).map(parseShape) ?? [],
     planes: lists?.all('plane').flatMap((plane) => parseArea(plane, 'net').map((area) => ({ ...area, net: area.id }))) ?? [],
     keepouts: parseKeepouts(lists?.all('keepout')),
     viaKeepouts: parseKeepouts(lists?.all('via_keepout')),
+    ...(wireKeepouts.length === 0 ? {} : { wireKeepouts }),
     vias: lists?.all('via').flatMap(parseNames) ?? [],
     rule: parseRule(lists?.one('rule')),
   };
@@ -176,14 +178,16 @@ function parseLibrary(node: Node | undefined): DsnDocument['library'] {
   const lists = node?.children([], ['image', 'padstack']);
   const images = (lists?.all('image') ?? []).map((image) => {
     const id = image.text('id');
-    const parts = image.children([], ['outline', 'pin', 'keepout', 'via_keepout']);
+    const parts = image.children([], ['outline', 'pin', 'keepout', 'via_keepout', 'wire_keepout']);
     const viaKeepouts = parseKeepouts(parts.all('via_keepout'));
+    const wireKeepouts = parseKeepouts(parts.all('wire_keepout'));
     return {
       id,
       outlines: parts.all('outline').flatMap(parseWrappedShape),
       pins: parts.all('pin').map(parsePin),
       keepouts: parseKeepouts(parts.all('keepout')),
       ...(viaKeepouts.length === 0 ? {} : { viaKeepouts }),
+      ...(wireKeepouts.length === 0 ? {} : { wireKeepouts }),
     };
   });
   const padstacks = (lists?.all('padstack') ?? []).map((padstack) => {

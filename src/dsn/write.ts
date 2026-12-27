@@ -90,6 +90,7 @@ export function writeDsn(document: DsnDocument): string {
       ...structure.planes.flatMap((plane) => area('plane', { ...plane, id: plane.net })),
       ...structure.keepouts.flatMap((keepout) => area('keepout', keepout)),
       ...structure.viaKeepouts.flatMap((keepout) => area('via_keepout', keepout)),
+      ...(structure.wireKeepouts ?? []).flatMap((keepout) => area('wire_keepout', keepout)),
       ...(structure.vias.length === 0 ? [] : [`(via ${structure.vias.map(token).join(' ')})`]),
       ...rule(structure.rule),
     ]),
@@ -98,7 +99,7 @@ export function writeDsn(document: DsnDocument): string {
       document.placement.flatMap(({ image, places }) => block(`component ${token(image)}`, places.map(place))),
     ),
     ...block('library', [
-      ...library.images.flatMap(({ id, outlines, pins, keepouts, viaKeepouts = [] }) =>
+      ...library.images.flatMap(({ id, outlines, pins, keepouts, viaKeepouts = [], wireKeepouts = [] }) =>
         block(`image ${token(id)}`, [
           ...outlines.map((outline) => `(outline ${shape(outline)})`),
           ...pins.map(({ padstack, rotation, name, x, y }) => {
@@ -107,6 +108,7 @@ export function writeDsn(document: DsnDocument): string {
           }),
           ...keepouts.flatMap((keepout) => area('keepout', keepout)),
           ...viaKeepouts.flatMap((keepout) => area('via_keepout', keepout)),
+          ...wireKeepouts.flatMap((keepout) => area('wire_keepout', keepout)),
         ]),
       ),
       ...library.padstacks.flatMap(({ id, shapes, attach }) =>

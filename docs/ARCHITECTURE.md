@@ -98,14 +98,14 @@ pcb <id>
     layer <name>(type signal|power|jumper, property(index))
     boundary(path pcb 0 …)
     plane <net>(polygon <layer> 0 …, window(polygon))
-    keepout ""(polygon signal|<layer> 0 …, window(polygon)) ; via_keepout ""(polygon <layer> 0 …)
+    keepout ""(polygon signal|<layer> 0 …, window(polygon)) ; via_keepout|wire_keepout ""(polygon <layer> 0 …)
     via <padstack…>
     rule(width, clearance, clearance(type smd_smd))
   placement  component <image>(place <ref> x y front|back <rot> (PN …))
   library
     image <id>(outline(path|polygon), pin <padstack> (rotate a)? <name> x y,
                keepout ""(circle <layer> <d> [<x> <y>] | polygon|rect signal|<layer> …, window(…)),
-               via_keepout ""(circle|polygon|rect <layer> …, window(…)))
+               via_keepout|wire_keepout ""(circle|polygon|rect <layer> …, window(…)))
     padstack <id>(shape(circle|rect|path|polygon), attach off)
   network
     net <name>(pins …)
@@ -113,7 +113,7 @@ pcb <id>
   wiring     wire(path <layer> <width> …)(net)(type) ; via <padstack> x y (net)(type)
 ```
 
-Every file is a KiCad Pcbnew export (10.0.8, 10.0.2, 10.0.9, and 9.0.7 for Corney). There is no `control`, `grid`, `fromto`, `order`, `via_rule`, `qarc`, `wire_keepout`, or any blind or buried padstack. Every via padstack is one circle of one diameter on every layer. Every class has exactly one `use_via`.
+Every file is a KiCad Pcbnew export (10.0.8, 10.0.2, 10.0.9, and 9.0.7 for Corney). There is no `control`, `grid`, `fromto`, `order`, `via_rule`, `qarc`, or any blind or buried padstack. Every via padstack is one circle of one diameter on every layer. Every class has exactly one `use_via`.
 
 **Two-stage parse.**
 1. `dsn/` produces a `DsnDocument`, a typed tree for the keywords above. Numbers stay decimal strings and become integers by string arithmetic, never through floats. Unknown keywords produce a warning with their path.
@@ -144,7 +144,7 @@ The `PN` rule rests on three corpus facts: all 135,249 `(PN` lines in the 2,293 
 - image-space point: q = p + R(φ)·s
 - world point: t + R(θ)·M(q), where M is the identity on the front and (x, y) to (−x, y) on the back
 - back placement also maps layer index i to n − 1 − i
-- an image keepout or via_keepout uses the same map with s as its circle centre or corner offset and φ = 0
+- an image keepout, via_keepout or wire_keepout uses the same map with s as its circle centre or corner offset and φ = 0
 
 The back mirror applies to the whole image-space geometry at once, so pin rotation and shape offsets need no separate sign rule.
 
@@ -172,10 +172,12 @@ Rotation is not a corner case: 659 boards have back-side parts, 158 have non-90�
 | structure `keepout` on `signal` | Cutout in the board outline | Part of the edge; takes `edgeClearance` |
 | structure `keepout` on a named layer | Rule area (no tracks) | No wire copper inside on that layer, zero added clearance; blocks vias |
 | structure `via_keepout` | Rule area (no vias) | Blocks vias only |
+| structure `wire_keepout` | Rule area (no tracks) | As a structure `keepout` on a named layer: it blocks vias too, which is stricter than the DSN asks |
 | image `keepout` circle | Unplated drill hole | Takes `holeClearance`; the two per-layer circles at one position are one hole |
 | image `keepout` area on `signal` | Cutout, placed with the component | As a structure cutout |
 | image `keepout` area on a named layer | Rule area (no tracks), placed with the component | As a structure keepout, on the image layer mirrored for a back placement |
 | image `via_keepout` circle or area | Rule area (no vias), placed with the component | As a structure `via_keepout`, on the image layer mirrored for a back placement |
+| image `wire_keepout` circle or area | Rule area (no tracks), placed with the component | As a structure `wire_keepout`, on the image layer mirrored for a back placement; a circle is not a hole |
 
 An image area is a polygon or rectangle with optional windows, placed by the transform above. A circle with a window, a path, or a polygon of nonzero width is `unsupported-image-keepout`. Footprint rule areas reach the DSN this way in some DIY boards of ergogen-bench, such as the switch keepouts of diy-idawgz32.
 
