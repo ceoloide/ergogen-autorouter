@@ -155,7 +155,7 @@ interface ImagePin extends PinPosition {
   readonly copper: readonly PadShape[];
 }
 
-/** A keepout or via_keepout of an image that is not the circle of a hole. */
+/** A keepout, via_keepout or wire_keepout of an image that is not the circle of a hole. */
 interface ImageArea {
   /** The image layer whose copper it restricts; null for a keepout on `signal`, which is an opening in the board. */
   readonly layer: LayerId | null;
@@ -214,7 +214,8 @@ function assemble(document: DsnDocument, log: Log): Board {
   const { components, unconnectedPads, padIds, holes, ...imageAreas } = placeComponents(document, images, layers.length, log);
   const { padNets, netPads } = connectPads(network, padIds, netOf, log);
 
-  // A keepout on `signal` is an opening in the board; on a layer of the board it only forbids copper.
+  // A keepout on `signal` is an opening in the board; on a layer of the board it only forbids copper. A wire_keepout forbids
+  // vias too: a rule area has no kind for wires alone.
   const isCutout = ({ shape }: DsnArea): boolean => shape.layer === 'signal';
   const cutouts = [
     ...structure.keepouts.filter(isCutout).map((area): Cutout => ({ shape: areaShape(area, 'pcb/structure/keepout'), exemptNet: null })),
@@ -249,6 +250,7 @@ function assemble(document: DsnDocument, log: Log): Board {
     ruleAreas: [
       ...structure.keepouts.filter((area) => !isCutout(area)).map(ruleArea('wires-and-vias', 'pcb/structure/keepout')),
       ...structure.viaKeepouts.map(ruleArea('vias', 'pcb/structure/via_keepout')),
+      ...(structure.wireKeepouts ?? []).map(ruleArea('wires-and-vias', 'pcb/structure/wire_keepout')),
       ...imageAreas.ruleAreas,
     ],
     planes,
@@ -385,11 +387,11 @@ function buildImages({ library }: DsnDocument, padstacks: Padstacks, layerOf: La
   );
   const images = log.index(library.images, ({ id }) => id, 'image', 'pcb/library/image');
   return new Map(
-    [...images].map(([id, { pins, keepouts, viaKeepouts = [] }]) => {
+    [...images].map(([id, { pins, keepouts, viaKeepouts = [], wireKeepouts = [] }]) => {
       const path = 'pcb/library/image/pin';
       // A keepout on `signal` is an opening, like one of the structure. A keepout circle is a hole, wherever it is.
-      const area = (blocks: RuleArea['blocks'], areaPath: string) => ({ shape, windows }: DsnArea): ImageArea => ({
-        layer: blocks === 'wires-and-vias' && shape.layer === 'signal' ? null : layerOf(shape.layer, areaPath),
+      const area = (blocks: RuleArea['blocks'], areaPath: string, signalIsOpening = false) => ({ shape, windows }: DsnArea): ImageArea => ({
+        layer: signalIsOpening && shape.layer === 'signal' ? null : layerOf(shape.layer, areaPath),
         blocks,
         outline:
           shape.kind === 'circle'
@@ -411,8 +413,9 @@ function buildImages({ library }: DsnDocument, padstacks: Padstacks, layerOf: La
             return [{ at: log.finePoint(shape.center ?? origin, holePath), radius: log.length(shape.diameter, holePath) / 2 }];
           }),
           areas: [
-            ...keepouts.filter(({ shape }) => shape.kind !== 'circle').map(area('wires-and-vias', 'pcb/library/image/keepout')),
+            ...keepouts.filter(({ shape }) => shape.kind !== 'circle').map(area('wires-and-vias', 'pcb/library/image/keepout', true)),
             ...viaKeepouts.map(area('vias', 'pcb/library/image/via_keepout')),
+            ...wireKeepouts.map(area('wires-and-vias', 'pcb/library/image/wire_keepout')),
           ],
         },
       ];

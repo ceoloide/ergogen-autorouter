@@ -101,6 +101,7 @@ function findAreaShapes({ structure }: DsnDocument): Finding[] {
     ...structure.planes.map((area) => ({ area, head: 'plane' })),
     ...structure.keepouts.map((area) => ({ area, head: 'keepout' })),
     ...structure.viaKeepouts.map((area) => ({ area, head: 'via_keepout' })),
+    ...(structure.wireKeepouts ?? []).map((area) => ({ area, head: 'wire_keepout' })),
   ].flatMap(({ area, head }) =>
     [area.shape, ...area.windows].map((shape) => ({ shape, head, isArea: isArea(shape) })),
   );
@@ -123,11 +124,11 @@ export const UNSUPPORTED: readonly UnsupportedConstruct[] = [
   keyword('order', 'error', 'it defines required connections'),
   keyword('qarc', 'error', 'the shape would be missing'),
   keyword('polyline_path', 'error', 'the shape would be missing'),
-  keyword('wire_keepout', 'error', 'the obstacle would be missing'),
   keyword('bend_keepout', 'error', 'the obstacle would be missing'),
   keyword('conductor', 'error', 'the copper would be missing'),
-  // The parser models these two in the structure, and a via_keepout in an image too, but nowhere else.
+  // The parser models these three in the structure, and the two keepouts in an image too, but nowhere else.
   keyword('via_keepout', 'error', 'the obstacle would be missing'),
+  keyword('wire_keepout', 'error', 'the obstacle would be missing'),
   keyword('via', 'error', 'the copper would be missing'),
   {
     code: 'unsupported-unit',
@@ -165,8 +166,12 @@ export const UNSUPPORTED: readonly UnsupportedConstruct[] = [
     code: 'unsupported-image-keepout',
     severity: 'error',
     find: ({ library }) =>
-      library.images.flatMap(({ id, keepouts, viaKeepouts = [] }) =>
-        [...keepouts.map((area) => ({ area, head: 'keepout' })), ...viaKeepouts.map((area) => ({ area, head: 'via_keepout' }))]
+      library.images.flatMap(({ id, keepouts, viaKeepouts = [], wireKeepouts = [] }) =>
+        [
+          ...keepouts.map((area) => ({ area, head: 'keepout' })),
+          ...viaKeepouts.map((area) => ({ area, head: 'via_keepout' })),
+          ...wireKeepouts.map((area) => ({ area, head: 'wire_keepout' })),
+        ]
           .filter(({ area: { shape, windows } }) => !(shape.kind === 'circle' ? windows.length === 0 : isArea(shape) && windows.every(isArea)))
           .map(({ head }) => ({ message: `image "${id}" has a ${head} that is neither a plain circle nor an area`, path: `pcb/library/image/${head}` })),
       ),

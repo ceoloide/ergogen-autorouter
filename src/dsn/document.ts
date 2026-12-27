@@ -68,6 +68,8 @@ export interface DsnDocument {
     readonly planes: readonly (DsnArea & { readonly net: string })[];
     readonly keepouts: readonly DsnArea[];
     readonly viaKeepouts: readonly DsnArea[];
+    /** Absent when the structure has none. */
+    readonly wireKeepouts?: readonly DsnArea[];
     readonly vias: readonly string[];
     readonly rule: DsnRule;
   };
@@ -80,6 +82,8 @@ export interface DsnDocument {
       readonly keepouts: readonly DsnArea[];
       /** Absent when the image has none. */
       readonly viaKeepouts?: readonly DsnArea[];
+      /** Absent when the image has none. */
+      readonly wireKeepouts?: readonly DsnArea[];
     }[];
     readonly padstacks: readonly {
       readonly id: string;
