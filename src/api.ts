@@ -1,18 +1,17 @@
 import { DsnParseError } from './dsn/diagnostics.js';
-import { EMPTY_WIRING } from './model/board.js';
 import { loadBoard } from './model/load.js';
 import type { RuleOptions } from './model/rules.js';
 import { parseSes } from './ses/parse.js';
 import type { VerifyReport } from './verify/report.js';
 import { inputViolation } from './verify/structure.js';
-import { verifyBoard } from './verify/verify.js';
+import { verifyBoard, verifyInput } from './verify/verify.js';
 
 /**
  * Verifies a DSN as it is, with the wires and vias of its `(wiring …)`.
  * Throws `DsnParseError`, `UnsupportedBoardError`, or `RangeError` for options that cannot apply.
  */
 export function verifyDsn(dsn: string, options?: RuleOptions): VerifyReport {
-  return verifyBoard(loadBoard(dsn, options).board, EMPTY_WIRING, options);
+  return verifyInput(loadBoard(dsn, options).board, options);
 }
 
 /**

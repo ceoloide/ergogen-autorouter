@@ -3,6 +3,7 @@ import { UNIT_NM } from './geom/units.js';
 import { type Board, EMPTY_WIRING, type LayerId } from './model/board.js';
 import { loadBoard } from './model/load.js';
 import { type BoardMetrics, boardMetrics } from './model/metrics.js';
+import { withoutAdoption } from './model/normalise.js';
 import { type RuleOptions, resolveRules } from './model/rules.js';
 import { UNITS_PER_UM } from './model/unsupported.js';
 import { startClock } from './router/clock.js';
@@ -105,11 +106,12 @@ export async function autoroute(dsn: string, options: AutorouteOptions = {}): Pr
   const { board } = loaded;
   const { directions, diagnostics: unknownLayers } = directionsOf(board, options.layerDirections);
   const warnings = [...loaded.diagnostics, ...unknownLayers];
-  const rules = resolveRules(board, options);
-  const connectivity = netConnectivity(board, EMPTY_WIRING);
+  const routable = withoutAdoption(board);
+  const rules = resolveRules(routable, options);
+  const connectivity = netConnectivity(routable, EMPTY_WIRING);
   const parseMs = clock.elapsedMs();
   const session = createRouteSession(
-    board,
+    routable,
     rules,
     connectivity,
     {

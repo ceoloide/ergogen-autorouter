@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Diagnostic } from '../../src/dsn/diagnostics.js';
 import type { Board } from '../../src/model/board.js';
 import { buildBoard } from '../../src/model/build-board.js';
-import { normaliseBoard } from '../../src/model/normalise.js';
+import { normaliseBoard, withoutAdoption } from '../../src/model/normalise.js';
 import { readFixture } from '../helpers/fixtures.js';
 import { buildClean, dsn, parse } from './build/dsn.js';
 
@@ -46,6 +46,15 @@ describe('a net-less pad on copper of exactly one net', () => {
       R: ['right', 'nextToRight'],
       W: ['onWire', 'onVia'],
     });
+  });
+
+  it('is without a net again in the board for new copper, which is otherwise the same', () => {
+    const { pads, nets, ...rest } = withoutAdoption(board);
+    expect(pads.filter(({ net }) => net === null).map(({ pin }) => pin)).toEqual(['onPad', 'onAdopted', 'onWire', 'onVia', 'touching', 'nextToLeft', 'nextToRight']);
+    expect(Object.fromEntries(nets.map(({ name, pads: ids }) => [name, ids.map((id) => pads[id]?.pin)]))).toEqual({ A: ['pad'], E: ['edge'], L: ['left'], R: ['right'], W: [] });
+    expect(board).toMatchObject(rest);
+    const kept = buildClean(fixture('netless-pad-kept'));
+    expect(withoutAdoption(kept)).toBe(kept);
   });
 
   it('is reported, one warning per pad', () => {

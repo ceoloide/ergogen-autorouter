@@ -6,6 +6,7 @@ import { type Shape, circle } from '../../src/geom/shapes.js';
 import { EPS, GUARD } from '../../src/geom/units.js';
 import { type Board, EMPTY_WIRING, type NetId, type Via, type Wire, type Wiring } from '../../src/model/board.js';
 import { loadBoard } from '../../src/model/load.js';
+import { withoutAdoption } from '../../src/model/normalise.js';
 import { type RuleOptions, type Rules, resolveRules } from '../../src/model/rules.js';
 import { type Lattice, buildLattice, columnOf, pointOf, rho } from '../../src/router/lattice.js';
 import { type Profiles, buildProfiles } from '../../src/router/profiles.js';
@@ -314,7 +315,8 @@ function randomBoard(stack: (typeof STACKS)[number], random: (bound: number) => 
       (class Three Wide (circuit (use_via Small)) (rule (width 350) (clearance 300))))
     (wiring ${['A', 'B', 'Wide'].map((net) => `(wire (path ${anyLayer()} 250 ${at()} ${at()})(net ${net})) (via Large ${at()} (net ${net}))`).join(' ')}
       (wire (path ${anyLayer()} 250 ${at()} ${at()}))))`);
-  return board;
+  // As the router sees it, because the verifier holds new wires to that.
+  return withoutAdoption(board);
 }
 
 /** Cases of every stack of layers, at the pitch of the rules and at one that is coarser than width + clearance. */
