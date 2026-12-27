@@ -192,6 +192,13 @@ Evidence for the first two rows: on 116 of 133 boards the count of named-layer k
 
 On Corney none of the four triggers.
 
+A pad that joins a net by the first rule is *adopted*: its net explains copper that already overlaps in the input, but KiCad still has no net for the pad, so new copper that touches it is a short. `loadBoard` therefore marks the pad, and `withoutAdoption` gives the board on which it has no net again.
+
+| What is judged | Board | An adopted pad |
+|---|---|---|
+| The input: `verifyDsn`, `bench calibrate`, and the pre-existing violations of `verifySes` | As loaded | Is copper of its net |
+| New wires and vias: the router, and all else in the report of `verifySes` | `withoutAdoption` | Is a net-less pad: no access, no connection, and the clearance of a net-less item, which is at least that of the net |
+
 **Clearance rules.** One lookup, `required(a, b)`: the maximum of the two items' class clearances, replaced by a typed override when both kinds match a declared type (only `smd_smd`), falling back to the structure default. Edge, hole and rule-area values come from the keepout table above.
 
 **SES output** follows the reference file's dialect:

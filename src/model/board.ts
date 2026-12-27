@@ -61,6 +61,8 @@ export interface Pad {
   readonly ref: string;
   readonly pin: string;
   readonly net: NetId | null;
+  /** Whether the DSN gives the pad no net, and `net` is that of copper that it overlaps. Then `withoutAdoption` applies. */
+  readonly adopted?: true;
   /** The pin position. The copper may be offset from it. */
   readonly center: Point;
   /** Whether the copper is on exactly one layer. */

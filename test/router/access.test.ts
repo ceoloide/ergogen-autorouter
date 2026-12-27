@@ -7,6 +7,7 @@ import { type Shape, capsule } from '../../src/geom/shapes.js';
 import { EPS, GUARD } from '../../src/geom/units.js';
 import { type Board, EMPTY_WIRING, type NetId, type Pad, type Wire, type Wiring } from '../../src/model/board.js';
 import { loadBoard } from '../../src/model/load.js';
+import { withoutAdoption } from '../../src/model/normalise.js';
 import { type RuleOptions, type Rules, resolveRules } from '../../src/model/rules.js';
 import { type Access, type AccessKind, type EntrySegment, buildAccess } from '../../src/router/access.js';
 import { withoutCrowdedLandings } from '../../src/router/landing.js';
@@ -455,8 +456,22 @@ function randomBoard(random: (bound: number) => number): Board {
       (class One A B (circuit (use_via V)) (rule (width 200) (clearance 150)))
       (class Two Wide (circuit (use_via V)) (rule (width 350) (clearance 200))))
     (wiring (wire (path F 250 ${at()} ${at()})(net A)) (wire (path B 250 ${at()} ${at()})(net B)) (via V ${at()} (net A)) (wire (path F 250 ${at()} ${at()}))))`);
-  return board;
+  // As the router sees it, because the verifier holds new wires to that.
+  return withoutAdoption(board);
 }
+
+describe('a pad that has joined a net only by overlapping its copper', () => {
+  it('has no access, and none of the nodes in its keep-away is legal for the net', () => {
+    const adopted = loadBoard(readFixture('model/normalise/netless-pad-adopted.dsn').replace('(pins J1-pad)', '(pins J1-pad J1-right)').replace('(net R (pins J1-right))', '')).board;
+    const found = setup(withoutAdoption(adopted));
+    for (const pin of ['onPad', 'onAdopted']) {
+      const { pad, ...access } = accessOf(found, pin);
+      expect(access).toEqual({ kind: undefined, entries: [], nodes: [] });
+      expect([...found.access.onNet].filter(({ layerSlot, column }) => layerSlot === 0 && isIn(copperOn(pad, 0), pointOf(found.lattice, column)))).toEqual([]);
+    }
+    expect(accessOf(found, 'pad').kind).not.toBe('none');
+  });
+});
 
 describe('a long neck', () => {
   const board = loadBoard(readFixture('router/route/long-neck.dsn')).board;

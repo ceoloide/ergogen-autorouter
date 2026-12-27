@@ -100,11 +100,27 @@ function adoptNetlessPads(board: Board, warn: Warn): Board {
 
   return {
     ...board,
-    pads: board.pads.map((pad) => ({ ...pad, net: netOf[pad.id] ?? null })),
+    pads: board.pads.map((pad) => {
+      const net = netOf[pad.id] ?? null;
+      return net === pad.net ? pad : { ...pad, net, adopted: true };
+    }),
     nets: board.nets.map((net) => ({
       ...net,
       pads: [...net.pads, ...netless.filter(({ pad }) => netOf[pad.id] === net.id).map(({ pad }) => pad.id)],
     })),
+  };
+}
+
+/**
+ * The board as new wires and vias must see it: each adopted pad is without a net again. The adoption explains copper
+ * that already overlaps in the input, but KiCad has no net for the pad, so new copper that touches it is a short.
+ */
+export function withoutAdoption(board: Board): Board {
+  if (!board.pads.some(({ adopted }) => adopted)) return board;
+  return {
+    ...board,
+    pads: board.pads.map(({ adopted, ...pad }) => (adopted ? { ...pad, net: null } : pad)),
+    nets: board.nets.map((net) => ({ ...net, pads: net.pads.filter((pad) => !board.pads[pad]?.adopted) })),
   };
 }
 
