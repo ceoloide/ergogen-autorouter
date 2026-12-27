@@ -1,14 +1,21 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { type FlagValues, UsageError, textFlag } from '../args.js';
 import type { BenchCommand } from './command.js';
 import { type KicadExportResult, PROJECT_RULES } from './jobs/kicad-export.js';
-import { selectErgogenBoards } from './route.js';
+import { declaredFile, selectErgogenBoards } from './route.js';
 import { type BoardJob, type BoardOutcome, runJobs } from './runner.js';
 
 /** The board file of each variant: as committed, and as loaded and saved by KiCad 10. */
 export const VARIANTS: ReadonlyMap<string, string> = new Map([
   ['committed', 'unrouted.kicad_pcb'],
   ['kicad10', 'unrouted.kicad10.kicad_pcb'],
+]);
+
+/** The `files` key in `board.json` for each variant. */
+export const VARIANT_FILE_KEYS: ReadonlyMap<string, string> = new Map([
+  ['committed', 'unrouted_kicad_pcb'],
+  ['kicad10', 'unrouted_kicad10_pcb'],
 ]);
 
 /** Like `bench route` for a board of ergogen-bench. */
@@ -34,17 +41,25 @@ export const kicadExportCommand: BenchCommand = {
     if (args.set !== undefined) throw new UsageError('kicad-export compares ergogen-bench boards: use --ergogen-set or --board, not --set');
     if ((textFlag(args.flags, 'ergogen-set') === undefined) === (args.boards.length === 0)) throw new UsageError('kicad-export needs one of --ergogen-set and --board');
     const variants = variantsOf(args.flags);
-    const { root, ids } = selectErgogenBoards(args);
+    const { root, ids, readJson } = selectErgogenBoards(args);
     if (ids.length === 0) throw new UsageError('no board is selected, so there is nothing to gate');
 
+    const boardMeta = new Map(
+      ids.map((board) => [board, existsSync(join(root, 'boards', board, 'board.json')) ? readJson(board, 'board.json') : undefined]),
+    );
     const runs = ids.flatMap((board) => variants.map((name) => ({ board, variant: name })));
-    const jobs = runs.map(({ board, variant: name }): BoardJob => ({
-      board,
-      dsnPath: join(root, 'boards', board, 'unrouted.dsn'),
-      timeoutSeconds: TIMEOUT_SECONDS,
-      job: 'kicad-export',
-      args: { root, pcbPath: join(root, 'boards', board, VARIANTS.get(name) ?? '') },
-    }));
+    const jobs = runs.map(({ board, variant: name }): BoardJob => {
+      const meta = boardMeta.get(board);
+      const dsnName = declaredFile(meta, 'unrouted_dsn') ?? 'unrouted.dsn';
+      const pcbName = declaredFile(meta, VARIANT_FILE_KEYS.get(name) ?? '') ?? VARIANTS.get(name) ?? '';
+      return {
+        board,
+        dsnPath: join(root, 'boards', board, dsnName),
+        timeoutSeconds: TIMEOUT_SECONDS,
+        job: 'kicad-export',
+        args: { root, pcbPath: join(root, 'boards', board, pcbName) },
+      };
+    });
     const outcomes = await runJobs<KicadExportResult>(jobs, { jobs: args.jobs });
     const records = outcomes.map((outcome, index) => recordOf(runs[index]?.variant ?? '', outcome));
 

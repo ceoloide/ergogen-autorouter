@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Diagnostic, type RuleOptions, type Violation, autoroute, verifyDsn, verifySes } from '../../../index.js';
-import { KICAD_DEFAULT_RULES, KicadPcbError, applySesToKicadPcb, convertKicadPcb, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '../../../kicad/index.js';
-import { parseKicadPcb } from '../../../kicad/parse.js';
+import { convertBoard } from '../../../kicad/export.js';
+import { applySesToBoard } from '../../../kicad/import.js';
+import { KICAD_DEFAULT_RULES, KicadPcbError, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '../../../kicad/index.js';
 import { openCorpusFile } from '../corpus.js';
-import { profileOf } from '../route.js';
+import { declaredFile, profileOf } from '../route.js';
 import type { BoardJob } from '../runner.js';
 
 export interface KicadRoundtripResult {
@@ -31,19 +32,36 @@ export interface KicadRoundtripResult {
 /**
  * Exports one `.kicad_pcb` (`dsnPath`, here a KiCad board), routes it, writes it with the router's tracks to
  * `outPath` and exports the result again. Arguments: `root`, the corpus directory; `outPath`; `dru`, whether to read
- * the board's `board.kicad_dru` if there is one; and `edgeClearance` and `holeClearance` in µm, if given. The rules
- * are layered by `mergeRuleOptions`: KiCad's defaults, the `rule_profile` of `board.json`, the `.kicad_dru`, the flags.
+ * the board's `.kicad_dru` (`files.rules` in `board.json`, or `board.kicad_dru`) if there is one; and `edgeClearance`
+ * and `holeClearance` in µm, if given. If the board has a project file (`files.project` in `board.json`, or
+ * `unrouted.kicad_pro`), its net classes and board rules are applied. The rules are layered by `mergeRuleOptions`:
+ * KiCad's defaults, the `rule_profile` of `board.json`, the `.kicad_pro`, the `.kicad_dru`, the flags.
  */
 export async function run({ board, dsnPath: pcbPath, args }: BoardJob): Promise<KicadRoundtripResult> {
   const root = String(args['root']);
   const boardFile = (name: string): string => join(root, 'boards', board, name);
-  const druPath = boardFile('board.kicad_dru');
-  const dru = args['dru'] === true && existsSync(druPath) ? kicadDruToRuleOptions(openCorpusFile([root], druPath)) : undefined;
-  if (dru !== undefined && dru.options === undefined) throw new Error(`board.kicad_dru: ${dru.diagnostics.map(({ message }) => message).join('; ')}`);
+  const boardJson: unknown = JSON.parse(openCorpusFile([root], boardFile('board.json')));
+
+  const declaredDru = declaredFile(boardJson, 'rules');
+  const druFile = declaredDru ?? 'board.kicad_dru';
+  const druPath = boardFile(druFile);
+  const dru = args['dru'] === true && (declaredDru !== undefined || existsSync(druPath)) ? kicadDruToRuleOptions(openCorpusFile([root], druPath)) : undefined;
+  if (dru !== undefined && dru.options === undefined) throw new Error(`${druFile}: ${dru.diagnostics.map(({ message }) => message).join('; ')}`);
+
+  const declaredProject = declaredFile(boardJson, 'project');
+  const projectPath = boardFile(declaredProject ?? 'unrouted.kicad_pro');
+  const project = declaredProject !== undefined || existsSync(projectPath) ? openCorpusFile([root], projectPath) : undefined;
+  const conversion = project === undefined ? undefined : { project };
+
+  const pcb = openCorpusFile([root], pcbPath);
+  const converted = convertBoard(pcb, conversion);
+  if (converted.board === undefined) throw new KicadPcbError(converted.diagnostics);
+
   const { edgeClearance, holeClearance } = args;
   const rules = mergeRuleOptions(
     KICAD_DEFAULT_RULES,
-    profileOf(JSON.parse(openCorpusFile([root], boardFile('board.json')))),
+    profileOf(boardJson),
+    converted.board.boardRules,
     dru?.options,
     {
       ...(edgeClearance === undefined ? {} : { edgeClearance: Number(edgeClearance) }),
@@ -51,22 +69,19 @@ export async function run({ board, dsnPath: pcbPath, args }: BoardJob): Promise<
     },
   );
 
-  const pcb = openCorpusFile([root], pcbPath);
-  const exported = convertKicadPcb(pcb);
-  if (exported.dsn === undefined) throw new KicadPcbError(exported.diagnostics);
-  const { dsn } = exported;
+  const { dsn } = converted.board;
   const { ses, status } = await autoroute(dsn, rules);
   const { unrouted, routerIntroduced } = verifySes(dsn, ses, rules);
 
   const outPath = String(args['outPath']);
-  writeFileSync(outPath, applySesToKicadPcb(pcb, ses, rules));
+  writeFileSync(outPath, applySesToBoard(converted.board, ses, rules));
   const routed = readFileSync(outPath, 'utf8');
-  const k = parseKicadPcb(pcb).pcb?.rootEnd ?? -1;
-  const reexported = verifyDsn(kicadPcbToDsn(routed), rules);
+  const k = converted.board.pcb.rootEnd;
+  const reexported = verifyDsn(kicadPcbToDsn(routed, conversion), rules);
   return {
     rules,
     dru: dru === undefined ? null : countBy(dru.outcomes.map(({ outcome }) => outcome)),
-    warnings: countBy(warningCodes([...exported.diagnostics, ...(dru?.diagnostics ?? [])])),
+    warnings: countBy(warningCodes([...converted.diagnostics, ...(dru?.diagnostics ?? [])])),
     status,
     unrouted,
     routerIntroduced: routerIntroduced.length,

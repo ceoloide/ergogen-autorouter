@@ -22,20 +22,21 @@ const USAGE = `usage:
   ergogen-autorouter bench calibrate [--write-ledger] --pcbench-dir <dir> --baseline <json>
   ergogen-autorouter bench access [--set <name>] --pcbench-dir <dir>
   ergogen-autorouter bench route --set <name> --pcbench-dir <dir> [<bench route flags>]
-  ergogen-autorouter bench route (--ergogen-set required|secondary|harvest|split|diy|gated|all | --board <id> ...) --ergogen-bench-dir <dir> [<bench route flags>]
-  ergogen-autorouter bench kicad-export (--ergogen-set required|secondary|harvest|split|diy|gated|all | --board <id> ...) --ergogen-bench-dir <dir>
+  ergogen-autorouter bench route (--ergogen-set <name> | --board <id> ...) --ergogen-bench-dir <dir> [<bench route flags>]
+  ergogen-autorouter bench kicad-export (--ergogen-set <name> | --board <id> ...) --ergogen-bench-dir <dir>
                                        [--variant committed|kicad10|both]
-  ergogen-autorouter bench kicad-roundtrip (--ergogen-set required|secondary|harvest|split|diy|gated|all | --board <id> ...) --ergogen-bench-dir <dir>
+  ergogen-autorouter bench kicad-roundtrip (--ergogen-set <name> | --board <id> ...) --ergogen-bench-dir <dir>
                                           [<bench kicad-roundtrip flags>]
 bench flags:
   --pcbench-dir <dir> (env PCBENCH_DIR)  --ergogen-bench-dir <dir> (env ERGOGEN_BENCH_DIR)
   --baseline <json> (env PCBENCH_BASELINE_JSON)
-  --set <name>  --board <id> (repeatable)  --jobs <n>  --out <dir> (default bench-out)
+  --set <name>  --ergogen-set <name> (group from boards/groups.json or required|harvest|split|diy|gated|all)
+  --board <id> (repeatable)  --jobs <n>  --out <dir> (default bench-out)
 bench route flags:
   --edge-clearance <µm>  --hole-clearance <µm>  --repeat <n>  --min-clean <0..1> (default 1)  --report-only
   --effort-limit <n>  --max-passes <n>  --max-lattice-nodes <n>  --timeout-seconds <n>  --ledger <file.json>
 bench kicad-roundtrip flags:
-  --variant committed|kicad10|both (default committed)  --dru (with the board's board.kicad_dru)  --edge-clearance <µm>
+  --variant committed|kicad10|both (default committed)  --dru (with the board's .kicad_dru)  --edge-clearance <µm>
   --hole-clearance <µm>  --repeat <n>  --report-only
 rule flags of route, verify and kicad apply:
   --rules <file.json>  RuleOptions as JSON, lengths in µm; the other rule flags override it
@@ -43,7 +44,7 @@ rule flags of route, verify and kicad apply:
 rule layers, each over the one before:
   kicad export, route and apply use the sibling <board>.kicad_pro if present unless --pro is given
   kicad route and kicad apply: KiCad's defaults (edge 500 µm, hole 250 µm), .kicad_pro, --dru, --rules, the other rule flags
-  bench kicad-roundtrip: KiCad's defaults, the rule_profile of board.json, board.kicad_dru with --dru, the flags
+  bench kicad-roundtrip: KiCad's defaults, the rule_profile of board.json, its .kicad_pro if present, its .kicad_dru with --dru, the flags
 exit codes: 0 complete, clean or gate met, 1 partial, not clean or gate missed, 2 usage or input error`;
 
 async function main([command, ...args]: readonly string[]): Promise<number> {

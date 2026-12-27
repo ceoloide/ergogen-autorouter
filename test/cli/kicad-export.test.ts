@@ -36,11 +36,11 @@ describe('bench kicad-export', () => {
       ['same', 'required-goal'],
       ['kicad10', 'required-goal'],
       ['plane', 'required-goal'],
-      ['moved', 'ergogen-corpus'],
-      ['zone', 'ergogen-corpus'],
-      ['holed', 'ergogen-corpus'],
-      ['filled', 'ergogen-corpus'],
-      ['no-net', 'ergogen-corpus'],
+      ['moved', 'corpus-split'],
+      ['zone', 'corpus-split'],
+      ['holed', 'corpus-split'],
+      ['filled', 'corpus-split'],
+      ['no-net', 'corpus-split'],
       ['project', 'corpus-harvest'],
       ['unexplained', 'corpus-harvest'],
       ['composite', 'corpus-diy'],
@@ -51,6 +51,10 @@ describe('bench kicad-export', () => {
       ['wide-slot', 'corpus-diy'],
     ].map(([board_id, priority]) => ({ board_id, priority }));
     compiled.write('ergogen/boards/catalog.json', JSON.stringify({ boards: entries }));
+    compiled.write(
+      'ergogen/boards/groups.json',
+      JSON.stringify({ schema_version: 1, groups: { goal: { title: 'Goal', category: 'feature', boards: ['same', 'kicad10', 'plane'] } } }),
+    );
     const reference = kicadPcbToDsn(pcb());
     board('same', { 'unrouted.kicad_pcb': pcb(), 'unrouted.dsn': reference });
     board('kicad10', { 'unrouted.kicad_pcb': pcb(), 'unrouted.kicad10.kicad_pcb': pcb(), 'unrouted.dsn': asKicad10(reference) });
@@ -77,7 +81,12 @@ describe('bench kicad-export', () => {
         board: { design_settings: { rules: { min_hole_clearance: 0.3 } } },
         net_settings: { classes: [{ name: 'Default', track_width: width, clearance: 0.2, via_diameter: 0.6, via_drill: 0.4 }] },
       });
-    board('project', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': project(0.25), 'unrouted.dsn': fromProject });
+    board('project', {
+      'board.json': JSON.stringify({ files: { project: 'custom.kicad_pro' } }),
+      'unrouted.kicad_pcb': vialess,
+      'custom.kicad_pro': project(0.25),
+      'unrouted.dsn': fromProject,
+    });
     board('unexplained', { 'unrouted.kicad_pcb': vialess, 'unrouted.kicad_pro': project(0.3), 'unrouted.dsn': fromProject });
 
     // KiCad writes the default rule of class Default, with a quarter of its clearance between SMD pads, and a class for
@@ -128,7 +137,7 @@ describe('bench kicad-export', () => {
   afterAll(() => compiled.remove());
 
   it('passes the boards whose export matches the reference, KiCad 10 holes and planes included', () => {
-    const { status, stdout } = bench('--ergogen-set', 'required');
+    const { status, stdout } = bench('--ergogen-set', 'goal');
     expect(stdout).toBe(
       [
         'PASSED same (committed)',
@@ -151,7 +160,7 @@ describe('bench kicad-export', () => {
   });
 
   it('fails a board whose pad moved, those whose plane differs by more than 10 µm or by a hole, and one with a zone it cannot export', () => {
-    const { status, stdout } = bench('--ergogen-set', 'secondary');
+    const { status, stdout } = bench('--ergogen-set', 'split');
     expect(stdout).toContain('FAILED moved (committed): pads: pad "1" of "U1" at (20.0097, 19.9974) mm has no counterpart of the same net and copper\n');
     const planes = 'planes: the plane of net A on B.Cu has no counterpart of the same area\n  planes: the reference\'s plane of net A on B.Cu has no counterpart\n';
     expect(stdout).toContain(`FAILED zone (committed): ${planes}`);
