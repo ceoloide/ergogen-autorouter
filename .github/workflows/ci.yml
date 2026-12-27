@@ -5,19 +5,80 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  checks: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
+      - name: Check whether code changed
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          FORCED: ${{ github.event.forced }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Both checks return non-zero on any API error, so the full job runs.
+          same_tree_passed() {
+            local before_tree after_tree passed
+            before_tree="$(gh api "repos/$REPO/commits/$BEFORE" --jq '.commit.tree.sha')" || return 1
+            after_tree="$(gh api "repos/$REPO/commits/$AFTER" --jq '.commit.tree.sha')" || return 1
+            [ -n "$before_tree" ] && [ "$before_tree" = "$after_tree" ] || return 1
+            passed="$(gh api "repos/$REPO/commits/$BEFORE/check-runs" \
+              --jq '[.check_runs[] | select(.name == "verify" and .app.slug == "github-actions")] | max_by(.id) | .status == "completed" and .conclusion == "success"')" || return 1
+            [ "$passed" = "true" ]
+          }
+
+          # The compare API lists at most 300 files. A rename also counts its old path.
+          docs_only() {
+            local result
+            result="$(gh api "repos/$REPO/compare/$1...$2" \
+              --jq '(.files | length > 0 and length < 300) and ([.files[] | .filename, (.previous_filename // empty)] | all(startswith("docs/") or endswith(".md")))')" || return 1
+            [ "$result" = "true" ]
+          }
+
+          run=true
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ "$EVENT_ACTION" = "synchronize" ] && same_tree_passed; then
+              echo "The tree is unchanged since $BEFORE, which already passed verify."
+              run=false
+            elif docs_only "$PR_BASE" "$PR_HEAD"; then
+              echo "This pull request only changes docs."
+              run=false
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ "$FORCED" = "false" ] && [ "${BEFORE//0/}" != "" ]; then
+            # A forced push can drop commits that the comparison does not list.
+            if docs_only "$BEFORE" "$AFTER"; then
+              echo "This push only changes docs."
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        if: steps.changes.outputs.run == 'true'
       - uses: pnpm/action-setup@v4
+        if: steps.changes.outputs.run == 'true'
         with:
           version: 11
       - uses: actions/setup-node@v4
+        if: steps.changes.outputs.run == 'true'
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+        if: steps.changes.outputs.run == 'true'
       - run: pnpm typecheck
+        if: steps.changes.outputs.run == 'true'
       - run: pnpm test
+        if: steps.changes.outputs.run == 'true'
       - run: pnpm build
+        if: steps.changes.outputs.run == 'true'
