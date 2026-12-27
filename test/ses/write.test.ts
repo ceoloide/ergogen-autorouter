@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_WIRING, type Wiring } from '../../src/model/board.js';
+import { parseSes } from '../../src/ses/parse.js';
 import { writeSes } from '../../src/ses/write.js';
 import { readFixture } from '../helpers/fixtures.js';
 import { ROUTED, boardWithNets, points, wiredBoard } from './wirings.js';
@@ -48,6 +49,19 @@ describe('writeSes', () => {
     expect(padstacks(writeSes(board, EMPTY_WIRING))).toEqual(['Old']);
     expect(padstacks(writeSes({ ...board, wiring: EMPTY_WIRING }, ROUTED))).toEqual(['"Via[0-2]_600:300_um"']);
     expect(padstacks(writeSes({ ...board, wiring: EMPTY_WIRING }, EMPTY_WIRING))).toEqual([]);
+  });
+
+  it('quotes a component and a net whose names start with a digit, and reads the net back', () => {
+    const bare = boardWithNets(['4']);
+    const board = { ...bare, components: wiredBoard().components.slice(0, 1).map((part) => ({ ...part, ref: '470' })) };
+    const routed: Wiring = {
+      wires: [{ net: 0, layer: 0, width: 1, points: points([0, 0], [1, 1]), origin: 'router' }],
+      vias: [],
+    };
+    const text = writeSes(board, routed);
+    expect(text).toContain('(place "470" ');
+    expect(text).toContain('(net "4"\n');
+    expect(parseSes(text, board)).toEqual({ content: { echoed: EMPTY_WIRING, routed }, diagnostics: [] });
   });
 
   it.each(['A"B', 'A\nB'])('rejects the name %j, which the dialect cannot hold', (name) => {

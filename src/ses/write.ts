@@ -1,7 +1,8 @@
 import type { Board, NetId, Via, Wire, Wiring } from '../model/board.js';
 import { UNITS_PER_UM } from '../model/unsupported.js';
 
-const BARE_TOKEN = /^[\w.]+$/;
+/** KiCad cannot read every name bare: one that starts with a digit, such as `470`, has to be quoted. */
+const BARE_TOKEN = /^[A-Za-z_][\w.]*$/;
 
 /** A name as one token. The dialect has no escapes, so a quote or a line break cannot be written. */
 function token(name: string): string {
