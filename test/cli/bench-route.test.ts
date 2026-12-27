@@ -22,7 +22,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { autoroute as original } from './original.js';
 export async function autoroute(dsn, options) {
   appendFileSync('calls.txt', JSON.stringify(options) + '\\n');
-  const result = await original(dsn, options);
+  const result = await original(dsn, process.env.FAULT === 'no-minimums' ? { ...options, minimums: {} } : options);
   switch (process.env.FAULT) {
     case 'hang': for (;;);
     case 'short': return { ...result, ses: result.ses.replace(/\\(net A/, '(net A (wire (path F.Cu 2000 50000 -10000 50000 -90000))') };
@@ -183,12 +183,59 @@ describe('bench route', { timeout: 60_000 }, () => {
     expect(summary('route').boards).toMatchObject([{ board: 'ceoloide_mr_useful', clean: true }]);
     ergogen('--ergogen-set', 'all');
     expect(summary('route').boards).toMatchObject([{ board: 'ceoloide_corney_island_wired' }, { board: 'ceoloide_mr_useful' }]);
-    expect(calls().slice(0, 2)).toEqual([{ edgeClearance: 200, holeClearance: 200 }, {}]);
+    expect(calls().slice(0, 2)).toEqual([{ edgeClearance: 200, holeClearance: 200, minimums: { width: 200 } }, { minimums: { width: 200 } }]);
   });
 
   it('routes single ergogen-bench boards, with a flag in place of the rule profile', () => {
     expect(ergogen('--board', 'ceoloide_corney_island_wired', '--edge-clearance', '300').status).toBe(0);
-    expect(calls()).toEqual([{ edgeClearance: 300, holeClearance: 200 }]);
+    expect(calls()).toEqual([{ edgeClearance: 300, holeClearance: 200, minimums: { width: 200 } }]);
+  });
+
+  describe('with a .kicad_dru', () => {
+    const WIRED = 'ergogen/boards/ceoloide_corney_island_wired';
+    const dru = (...constraints: string[]): string => `(version 1)\n${constraints.map((text, k) => `(rule r${k} (constraint ${text}))`).join('\n')}\n`;
+    const declare = (rules: string): void =>
+      void compiled.write(`${WIRED}/board.json`, JSON.stringify({ rule_profile: { edge_clearance_um: 200, hole_clearance_um: 200 }, files: { unrouted_dsn: 'custom.dsn', rules } }));
+
+    it('layers the default minimum, the rule profile, the .kicad_dru and the flags, for the router and the check', () => {
+      compiled.write(`${WIRED}/board.kicad_dru`, dru('edge_clearance (min 0.25mm)', 'hole_clearance (min 0.35mm)', 'via_diameter (min 0.7mm)'));
+      expect(ergogen('--board', 'ceoloide_corney_island_wired', '--edge-clearance', '300').status).toBe(0);
+      expect(calls()).toEqual([{ edgeClearance: 300, holeClearance: 350, minimums: { width: 200, viaDiameter: 700 } }]);
+    });
+
+    it('lets the .kicad_dru replace the default minimum width', () => {
+      compiled.write(`${WIRED}/board.kicad_dru`, dru('track_width (min 0.127mm)'));
+      expect(ergogen('--board', 'ceoloide_corney_island_wired').status).toBe(0);
+      expect(calls()).toEqual([{ edgeClearance: 200, holeClearance: 200, minimums: { width: 127 } }]);
+    });
+
+    it('reads the file that board.json declares, and no project file or rules.json', () => {
+      declare('custom.kicad_dru');
+      compiled.write(`${WIRED}/board.kicad_dru`, dru('track_width (min 0.9mm)'));
+      compiled.write(`${WIRED}/custom.kicad_dru`, dru('track_width (min 0.25mm)'));
+      compiled.write(`${WIRED}/unrouted.kicad_pro`, '{');
+      compiled.write(`${WIRED}/rules.json`, '{');
+      expect(ergogen('--board', 'ceoloide_corney_island_wired').status).toBe(0);
+      expect(calls()).toEqual([{ edgeClearance: 200, holeClearance: 200, minimums: { width: 250 } }]);
+    });
+
+    it('verifies the SES under the same rules', () => {
+      // The stand-in routes with the width of the DSN, so only the check can find the wires too narrow.
+      compiled.write(`${WIRED}/board.kicad_dru`, dru('track_width (min 0.4mm)'));
+      const { status, stdout } = bench(['--ergogen-bench-dir', 'ergogen', '--board', 'ceoloide_corney_island_wired'], 'no-minimums');
+      expect(status).toBe(1);
+      expect(stdout).toMatch(/ILLEGAL ceoloide_corney_island_wired: \d+ router-introduced violations/);
+    });
+
+    it('fails a board whose .kicad_dru is declared but missing, or cannot be parsed', () => {
+      declare('custom.kicad_dru');
+      expect(ergogen('--board', 'ceoloide_corney_island_wired').stdout).toContain('NOT CLEAN ceoloide_corney_island_wired: ENOENT');
+      compiled.write(`${WIRED}/custom.kicad_dru`, '(version 1)\n(rule r');
+      const { status, stdout } = ergogen('--board', 'ceoloide_corney_island_wired');
+      expect(status).toBe(1);
+      expect(stdout).toContain('NOT CLEAN ceoloide_corney_island_wired: custom.kicad_dru: ');
+      expect(() => compiled.read('calls.txt')).toThrow('ENOENT');
+    });
   });
 
   it.each([

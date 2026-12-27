@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { type Diagnostic, type RuleOptions, type Violation, autoroute, verifyDsn, verifySes } from '../../../index.js';
 import { convertBoard } from '../../../kicad/export.js';
 import { applySesToBoard } from '../../../kicad/import.js';
-import { KICAD_DEFAULT_RULES, KicadPcbError, kicadDruToRuleOptions, kicadPcbToDsn, mergeRuleOptions } from '../../../kicad/index.js';
+import { KICAD_DEFAULT_RULES, KicadPcbError, kicadPcbToDsn, mergeRuleOptions } from '../../../kicad/index.js';
 import { openCorpusFile } from '../corpus.js';
-import { declaredFile, profileOf } from '../route.js';
+import { boardDru, declaredFile, profileOf } from '../route.js';
 import type { BoardJob } from '../runner.js';
 
 export interface KicadRoundtripResult {
@@ -41,12 +41,7 @@ export async function run({ board, dsnPath: pcbPath, args }: BoardJob): Promise<
   const root = String(args['root']);
   const boardFile = (name: string): string => join(root, 'boards', board, name);
   const boardJson: unknown = JSON.parse(openCorpusFile([root], boardFile('board.json')));
-
-  const declaredDru = declaredFile(boardJson, 'rules');
-  const druFile = declaredDru ?? 'board.kicad_dru';
-  const druPath = boardFile(druFile);
-  const dru = args['dru'] === true && (declaredDru !== undefined || existsSync(druPath)) ? kicadDruToRuleOptions(openCorpusFile([root], druPath)) : undefined;
-  if (dru !== undefined && dru.options === undefined) throw new Error(`${druFile}: ${dru.diagnostics.map(({ message }) => message).join('; ')}`);
+  const dru = args['dru'] === true ? boardDru(root, board, boardJson) : undefined;
 
   const declaredProject = declaredFile(boardJson, 'project');
   const projectPath = boardFile(declaredProject ?? 'unrouted.kicad_pro');

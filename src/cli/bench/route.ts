@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { kicadDruToRuleOptions } from '../../kicad/index.js';
 import { UsageError, countFlag, lengthFlag, textFlag } from '../args.js';
 import { type BenchArgs, type BenchCommand, corpusPath } from './command.js';
 import { positiveFlag } from '../commands/route.js';
@@ -38,10 +39,19 @@ interface Limits {
   readonly maxLatticeNodes?: number;
 }
 
-/** A board to route, and the rules for it in µm. */
+/** In µm. */
+interface Clearances {
+  readonly edgeClearance?: number;
+  readonly holeClearance?: number;
+}
+
+/** A board to route. */
 interface Selected extends Pick<BoardJob, 'board' | 'dsnPath' | 'timeoutSeconds'> {
   readonly root: string;
-  readonly rules: { readonly edgeClearance?: number; readonly holeClearance?: number };
+  /** Whether the board is of ergogen-bench, whose rules the job reads from the board's folder. */
+  readonly ergogen: boolean;
+  /** Of the flags. */
+  readonly rules: Clearances;
   readonly limits: Limits;
 }
 
@@ -169,13 +179,13 @@ function minCleanFlag({ flags }: BenchArgs): number {
 function selectPcbench(args: BenchArgs, set: SetName): Selected[] {
   if (args.flags['ergogen-set'] !== undefined) throw new UsageError('--set is of PCBench, and --ergogen-set of ergogen-bench: only one can be given');
   const root = corpusPath(args, 'pcbench-dir');
-  const rules = rulesOf(args, {});
+  const rules = rulesOf(args);
   const boards = selectSet(readManifest(), set);
   const unknown = args.boards.find((id) => !boards.some((board) => board.id === id));
   if (unknown !== undefined) throw new UsageError(`there is no board "${unknown}" in the set "${set}"`);
   return boards
     .filter(({ id }) => args.boards.length === 0 || args.boards.includes(id))
-    .map(({ id, timeoutSeconds }) => ({ board: id, dsnPath: join(root, id, 'unrouted.dsn'), timeoutSeconds, root, rules, limits: {} }));
+    .map(({ id, timeoutSeconds }) => ({ board: id, dsnPath: join(root, id, 'unrouted.dsn'), timeoutSeconds, root, ergogen: false, rules, limits: {} }));
 }
 
 function selectErgogen(args: BenchArgs): Selected[] {
@@ -183,17 +193,16 @@ function selectErgogen(args: BenchArgs): Selected[] {
     throw new UsageError('route needs one of --set, --ergogen-set and --board');
   }
   const { root, ids, readJson } = selectErgogenBoards(args);
-  return ids.map((id) => {
-    const boardJson = readJson(id, 'board.json');
-    return {
-      board: id,
-      dsnPath: join(root, 'boards', id, declaredFile(boardJson, 'unrouted_dsn') ?? 'unrouted.dsn'),
-      timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
-      root,
-      rules: rulesOf(args, profileOf(boardJson)),
-      limits: {},
-    };
-  });
+  const rules = rulesOf(args);
+  return ids.map((id) => ({
+    board: id,
+    dsnPath: join(root, 'boards', id, declaredFile(readJson(id, 'board.json'), 'unrouted_dsn') ?? 'unrouted.dsn'),
+    timeoutSeconds: ERGOGEN_TIMEOUT_SECONDS,
+    root,
+    ergogen: true,
+    rules,
+    limits: {},
+  }));
 }
 
 /**
@@ -263,24 +272,38 @@ export function declaredFile(board: unknown, key: string): string | undefined {
 }
 
 /** The `rule_profile` of a `board.json`, which not every board has. */
-export function profileOf(board: unknown): Selected['rules'] {
+export function profileOf(board: unknown): Clearances {
   if (typeof board !== 'object' || board === null || !('rule_profile' in board)) return {};
   const profile = objectAt(board, 'rule_profile');
   return { edgeClearance: numberAt(profile, 'edge_clearance_um'), holeClearance: numberAt(profile, 'hole_clearance_um') };
 }
 
-/** The rules of the flags, and of the profile where there is no flag. */
-function rulesOf({ flags }: BenchArgs, profile: Selected['rules']): Selected['rules'] {
-  const edgeClearance = lengthFlag(flags, 'edge-clearance') ?? profile.edgeClearance;
-  const holeClearance = lengthFlag(flags, 'hole-clearance') ?? profile.holeClearance;
+/**
+ * The lowered `.kicad_dru` of an ergogen-bench board: `files.rules` of its `board.json`, or `board.kicad_dru` if there
+ * is one. Throws if the file is declared but missing, or cannot be parsed.
+ */
+export function boardDru(root: string, board: string, boardJson: unknown): ReturnType<typeof kicadDruToRuleOptions> | undefined {
+  const declared = declaredFile(boardJson, 'rules');
+  const file = declared ?? 'board.kicad_dru';
+  const path = join(root, 'boards', board, file);
+  if (declared === undefined && !existsSync(path)) return undefined;
+  const dru = kicadDruToRuleOptions(openCorpusFile([root], path));
+  if (dru.options === undefined) throw new Error(`${file}: ${dru.diagnostics.map(({ message }) => message).join('; ')}`);
+  return dru;
+}
+
+/** The rules of the flags. */
+function rulesOf({ flags }: BenchArgs): Clearances {
+  const edgeClearance = lengthFlag(flags, 'edge-clearance');
+  const holeClearance = lengthFlag(flags, 'hole-clearance');
   return { ...(edgeClearance === undefined ? {} : { edgeClearance }), ...(holeClearance === undefined ? {} : { holeClearance }) };
 }
 
 /** Runs after the first write to a directory of their own, so that a difference can be looked into. */
-function jobOf({ board, dsnPath, timeoutSeconds, root, rules, limits }: Selected, out: string, run: number, viaWorker: boolean): BoardJob {
+function jobOf({ board, dsnPath, timeoutSeconds, root, ergogen, rules, limits }: Selected, out: string, run: number, viaWorker: boolean): BoardJob {
   const directory = viaWorker ? ['via-worker'] : run === 0 ? [] : [`repeat-${run + 1}`];
   const sesPath = join(out, 'route', ...directory, `${board}.ses`);
-  return { board, dsnPath, timeoutSeconds, job: 'route', args: { root, sesPath, viaWorker, ...rules, ...limits } };
+  return { board, dsnPath, timeoutSeconds, job: 'route', args: { root, ergogen, sesPath, viaWorker, ...rules, ...limits } };
 }
 
 /** The first `repeat` of the runs are direct. One more, if there is one, is through the worker protocol. */

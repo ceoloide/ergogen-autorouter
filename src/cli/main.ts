@@ -44,6 +44,7 @@ rule flags of route, verify and kicad apply:
 rule layers, each over the one before:
   kicad export, route and apply use the sibling <board>.kicad_pro if present unless --pro is given
   kicad route and kicad apply: KiCad's defaults (edge 500 µm, hole 250 µm), .kicad_pro, --dru, --rules, the other rule flags
+  bench route of ergogen-bench: a minimum width of 200 µm, the rule_profile of board.json, its .kicad_dru if present, the flags
   bench kicad-roundtrip: KiCad's defaults, the rule_profile of board.json, its .kicad_pro if present, its .kicad_dru with --dru, the flags
 exit codes: 0 complete, clean or gate met, 1 partial, not clean or gate missed, 2 usage or input error`;
 
